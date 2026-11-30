@@ -51,6 +51,10 @@ export function TaskCard({
     filteredColumns,
     onUpdateRow,
     isTaskSelectable,
+    isBulkEligible = () => false,
+    selectedIds = null,
+    onToggleSelect = () => {},
+    bulkCompleting = false,
     isCompanyUser,
     type,
     canForwardRow,
@@ -92,15 +96,29 @@ export function TaskCard({
 
                         {/* Update action */}
                         {!isCompanyUser && type === "pending" && (
-                            <div className="mb-3">
-                                <button
-                                    type="button"
-                                    onClick={() => onUpdateRow?.(task)}
-                                    disabled={!isTaskSelectable(task)}
-                                    className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
-                                >
-                                    Update
-                                </button>
+                            <div className="mb-3 flex items-center gap-3">
+                                {isBulkEligible(task) ? (
+                                    <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                                        <input
+                                            type="checkbox"
+                                            checked={!!selectedIds && selectedIds.has(task.id)}
+                                            onChange={() => onToggleSelect(task)}
+                                            onMouseDown={(e) => e.stopPropagation()}
+                                            disabled={bulkCompleting}
+                                            className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                                        />
+                                        <span className="text-xs font-medium text-gray-600">Select to update</span>
+                                    </label>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => onUpdateRow?.(task)}
+                                        disabled={!isTaskSelectable(task)}
+                                        className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                                    >
+                                        Update
+                                    </button>
+                                )}
                             </div>
                         )}
 

@@ -335,6 +335,7 @@ function MemberTasksModal({
   const [reportFilter, setReportFilter] = useState(null); // null | 'total' | 'self' | 'company' | type key
   const [forwardingId, setForwardingId] = useState(null);
   const [reassigningId, setReassigningId] = useState(null);
+  const [fetchedActiveEmployees, setFetchedActiveEmployees] = useState(null);
 
   const canForward =
     userRole === "hod" ||
@@ -349,9 +350,52 @@ function MemberTasksModal({
     userRole === "superadmin" ||
     userRole === "hod";
 
-  // Dropdown options: HOD's team members only, with Available / Busy label from M1 load
+  // Fetch only active users with the "employee" role for the M1/M2 reassignment dropdowns
+  useEffect(() => {
+    if (!open || !canReassign || userRole === "hod") return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error: empErr } = await supabase
+          .from("users")
+          .select("id, name, username, role, is_active")
+          .eq("is_active", true)
+          .eq("role", "employee")
+          .order("name", { ascending: true });
+        if (empErr) throw empErr;
+        if (!cancelled) {
+          setFetchedActiveEmployees(
+            (data || []).map((u) => ({
+              id: Number(u.id),
+              name: u.name || u.username || "Unknown",
+              username: u.username || "",
+              role: u.role,
+              isActive: u.is_active === true,
+            }))
+          );
+        }
+      } catch (err) {
+        console.warn("Failed to load active employees for modal:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, canReassign, userRole]);
+
+  // Dropdown options: active employee-role users only (HOD remains scoped to their team),
+  // with Available / Busy label from M1 load
   const memberOptions = useMemo(() => {
-    return (teamMembers || [])
+    const base =
+      userRole !== "hod" && Array.isArray(fetchedActiveEmployees)
+        ? fetchedActiveEmployees
+        : teamMembers || [];
+    return base
+      .filter(
+        (m) =>
+          m.isActive !== false &&
+          String(m.role || "").trim().toLowerCase() === "employee"
+      )
       .map((m) => {
         const s = taskStats[m.id] || {};
         const active = (s.pending || 0) + (s.inProgress || 0);
@@ -369,7 +413,7 @@ function MemberTasksModal({
         if (a.active !== b.active) return a.active - b.active;
         return (a.name || "").localeCompare(b.name || "");
       });
-  }, [teamMembers, taskStats]);
+  }, [userRole, fetchedActiveEmployees, teamMembers, taskStats]);
 
   const loadTasks = useCallback(async () => {
     if (!member?.id) return;
@@ -3364,6 +3408,17 @@ function MemberTasksModal({
                               }
                               className="ml-0.5 max-w-[180px] text-[11px] font-medium rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-900 px-1.5 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:opacity-50"
                             >
+                              {t.assigned_member_1 &&
+                                !memberOptions.some(
+                                  (opt) =>
+                                    String(opt.id) === String(t.assigned_member_1)
+                                ) && (
+                                  <option value={t.assigned_member_1} disabled>
+                                    {t.assigned_member_1_user?.name ||
+                                      t.assigned_member_1_user?.username ||
+                                      `#${t.assigned_member_1}`}
+                                  </option>
+                                )}
                               {memberOptions.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
                                   {opt.label}
@@ -3388,6 +3443,17 @@ function MemberTasksModal({
                               className="ml-0.5 max-w-[180px] text-[11px] font-medium rounded-lg border border-violet-200 bg-violet-50 text-violet-900 px-1.5 py-1 focus:outline-none focus:ring-2 focus:ring-violet-400/40 disabled:opacity-50"
                             >
                               <option value="">— None —</option>
+                              {t.assigned_member_2 &&
+                                !memberOptions.some(
+                                  (opt) =>
+                                    String(opt.id) === String(t.assigned_member_2)
+                                ) && (
+                                  <option value={t.assigned_member_2} disabled>
+                                    {t.assigned_member_2_user?.name ||
+                                      t.assigned_member_2_user?.username ||
+                                      `#${t.assigned_member_2}`}
+                                  </option>
+                                )}
                               {memberOptions.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
                                   {opt.label}

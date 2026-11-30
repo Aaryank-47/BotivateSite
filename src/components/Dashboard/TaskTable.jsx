@@ -63,14 +63,16 @@ export default function EmployeeTasksTable({
   const [statusUpdatingId, setStatusUpdatingId] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterPriority, setFilterPriority] = useState("All");
+  const [filterEmployee, setFilterEmployee] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(50);
+  const [fetchLimit, setFetchLimit] = useState(200);
 
   const loadTasks = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const filters = {};
+      const filters = { limit: fetchLimit };
       if (userRole === "company" && companyData?.companyId) {
         filters.companyId = companyData.companyId;
       } else if (isSelfRole && userFilterData?.userId) {
@@ -94,7 +96,7 @@ export default function EmployeeTasksTable({
     } finally {
       setLoading(false);
     }
-  }, [userRole, userFilterData, companyData, isAdmin, isSelfRole]);
+  }, [userRole, userFilterData, companyData, isAdmin, isSelfRole, fetchLimit]);
 
   useEffect(() => {
     loadTasks();
@@ -113,6 +115,48 @@ export default function EmployeeTasksTable({
     () => tasks.filter((t) => !!t.assigned_member_1),
     [tasks]
   );
+
+  // Lookup of active users with the "employee" role only (excludes admin / hod / company)
+  const employeeLookup = useMemo(() => {
+    const byId = new Map();
+    const byName = new Map();
+    (members || []).forEach((m) => {
+      if (String(m.role || "").trim().toLowerCase() !== "employee") return;
+      byId.set(String(m.id), m);
+      const nameKey = (m.name || "").trim().toLowerCase();
+      const userKey = (m.username || "").trim().toLowerCase();
+      if (nameKey) byName.set(nameKey, m);
+      if (userKey && !byName.has(userKey)) byName.set(userKey, m);
+    });
+    return { byId, byName };
+  }, [members]);
+
+  const getTaskEmployee = useCallback(
+    (task) => {
+      if (!task) return null;
+      const { byId, byName } = employeeLookup;
+      if (viewTab === "history" || task.assigned_member_1) {
+        if (task.assigned_member_1 != null) {
+          const hit = byId.get(String(task.assigned_member_1));
+          if (hit) return hit;
+        }
+        const m1Name = (task.assigned_member_1_user?.name || "").trim().toLowerCase();
+        const m1User = (task.assigned_member_1_user?.username || "").trim().toLowerCase();
+        return (m1Name && byName.get(m1Name)) || (m1User && byName.get(m1User)) || null;
+      }
+      // Pending queue: assigned_member_1 is unset; match the employee who posted the task
+      const rawPosted = task.posted_by;
+      if (rawPosted != null && /^\d+$/.test(String(rawPosted).trim())) {
+        const hit = byId.get(String(rawPosted).trim());
+        if (hit) return hit;
+      }
+      const pName = (postedByName(task) || "").trim().toLowerCase();
+      const pUser = (task.posted_by_user?.username || "").trim().toLowerCase();
+      return (pName && byName.get(pName)) || (pUser && byName.get(pUser)) || null;
+    },
+    [employeeLookup, viewTab]
+  );
+
   const visibleTasks = useMemo(() => {
     let tasksList = viewTab === "pending" ? pendingTasks : historyTasks;
 
@@ -134,19 +178,19 @@ export default function EmployeeTasksTable({
     return tasksList;
   }, [viewTab, pendingTasks, historyTasks, filterPriority, searchQuery]);
 
-  // Reset to first page whenever role / tab / filters change
+  // Reset to first page whenever role / tab / priority / search changes
   useEffect(() => {
     setCurrentPage(1);
   }, [userRole, viewTab, filterPriority, searchQuery]);
 
-  const totalPages = Math.max(1, Math.ceil(visibleTasks.length / itemsPerPage));
+  const baseTotalPages = Math.max(1, Math.ceil(visibleTasks.length / itemsPerPage));
 
   // Keep currentPage in range if the list shrinks (e.g. after a reload)
   useEffect(() => {
-    if (currentPage > totalPages) setCurrentPage(totalPages);
-  }, [currentPage, totalPages]);
+    if (currentPage > baseTotalPages) setCurrentPage(baseTotalPages);
+  }, [currentPage, baseTotalPages]);
 
-  const paginatedTasks = useMemo(
+  const pageWindowTasks = useMemo(
     () =>
       visibleTasks.slice(
         (currentPage - 1) * itemsPerPage,
@@ -154,6 +198,48 @@ export default function EmployeeTasksTable({
       ),
     [visibleTasks, currentPage, itemsPerPage]
   );
+
+  // Employee filter options reflect ONLY active employee-role users who have tasks
+  // in the currently loaded page-size limit window (50 / 100 / 200 / 300).
+  const employeeFilterOptions = useMemo(() => {
+    const counts = new Map();
+    pageWindowTasks.forEach((task) => {
+      const emp = getTaskEmployee(task);
+      if (!emp) return;
+      const key = String(emp.id);
+      const prev = counts.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(key, {
+          id: key,
+          name: emp.name || emp.username || "Unknown",
+          count: 1,
+        });
+      }
+    });
+    return [...counts.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [pageWindowTasks, getTaskEmployee]);
+
+  useEffect(() => {
+    if (filterEmployee === "all") return;
+    if (!employeeFilterOptions.some((opt) => opt.id === filterEmployee)) {
+      setFilterEmployee("all");
+    }
+  }, [filterEmployee, employeeFilterOptions]);
+
+  const paginatedTasks = useMemo(() => {
+    if (filterEmployee === "all") return pageWindowTasks;
+    return pageWindowTasks.filter((t) => {
+      const emp = getTaskEmployee(t);
+      return emp && String(emp.id) === filterEmployee;
+    });
+  }, [pageWindowTasks, filterEmployee, getTaskEmployee]);
+
+  const totalPages = filterEmployee === "all" ? baseTotalPages : 1;
+  const displayPage = filterEmployee === "all" ? currentPage : 1;
+  const displayTotalResults =
+    filterEmployee === "all" ? visibleTasks.length : paginatedTasks.length;
 
   const updateDraft = (taskId, field, value) => {
     setDrafts((prev) => ({
@@ -221,15 +307,29 @@ export default function EmployeeTasksTable({
     });
   };
 
+  // Select-all is scoped to the tasks currently visible on this page (respecting the
+  // priority/search filters and the rows-per-page setting), not the whole filtered list.
   const toggleSelectAll = () => {
-    if (selectedIds.size === visibleTasks.length && visibleTasks.length > 0) {
-      setSelectedIds(new Set());
+    const pageTasks = paginatedTasks;
+    const allPageSelected =
+      pageTasks.length > 0 && pageTasks.every((t) => selectedIds.has(t.id));
+
+    if (allPageSelected) {
+      // Unselect only the rows on the current page; keep selections from other pages.
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        pageTasks.forEach((t) => next.delete(t.id));
+        return next;
+      });
     } else {
-      const ids = visibleTasks.map((t) => t.id);
-      setSelectedIds(new Set(ids));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        pageTasks.forEach((t) => next.add(t.id));
+        return next;
+      });
       setDrafts((prev) => {
         const next = { ...prev };
-        visibleTasks.forEach((t) => {
+        pageTasks.forEach((t) => {
           if (!next[t.id]) next[t.id] = buildDefaultDraft(t);
         });
         return next;
@@ -327,8 +427,35 @@ export default function EmployeeTasksTable({
 
   // Column headers (with fixed widths -> rendered as <colgroup> by DataTable),
   // conditionally included per role x tab exactly as the original table.
+  // Select-all checkbox state, scoped to the current page's rows
+  const pageSelectableIds = paginatedTasks.map((t) => t.id);
+  const allPageSelected =
+    pageSelectableIds.length > 0 &&
+    pageSelectableIds.every((id) => selectedIds.has(id));
+  const somePageSelected =
+    pageSelectableIds.some((id) => selectedIds.has(id)) && !allPageSelected;
+
   const headers = [
-    ...(showAssignCols ? [{ label: "Select", width: 56 }] : []),
+    ...(showAssignCols
+      ? [
+          {
+            label: (
+              <input
+                type="checkbox"
+                checked={allPageSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = somePageSelected;
+                }}
+                onChange={toggleSelectAll}
+                disabled={paginatedTasks.length === 0}
+                title="Select all tasks on this page"
+                className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"
+              />
+            ),
+            width: 56,
+          },
+        ]
+      : []),
     ...(showAssignCols
       ? [
           { label: "Assign Member 1", width: 190 },
@@ -1043,6 +1170,20 @@ export default function EmployeeTasksTable({
             <option value="Medium">Medium</option>
             <option value="Low">Low</option>
           </Select>
+          {isAdmin && (
+            <Select
+              value={filterEmployee}
+              onChange={(e) => setFilterEmployee(e.target.value)}
+              className="px-4 py-2.5 text-sm border border-gray-200 rounded-xl bg-gray-50 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-colors"
+            >
+              <option value="all">All Employees</option>
+              {employeeFilterOptions.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name} ({emp.count})
+                </option>
+              ))}
+            </Select>
+          )}
 
           {isAdmin && viewTab === "pending" && (
             <Button
@@ -1071,12 +1212,16 @@ export default function EmployeeTasksTable({
             renderRow={renderRow}
             renderCard={renderCard}
             minWidth={minWidth}
-            currentPage={currentPage}
+            currentPage={displayPage}
             totalPages={totalPages}
             itemsPerPage={itemsPerPage}
             onPageChange={setCurrentPage}
-            onItemsPerPageChange={(n) => { setItemsPerPage(n); setCurrentPage(1); }}
-            totalResults={visibleTasks.length}
+            onItemsPerPageChange={(n) => {
+              setItemsPerPage(n);
+              setCurrentPage(1);
+              if (n * 2 > fetchLimit) setFetchLimit(n * 2);
+            }}
+            totalResults={displayTotalResults}
           />
         </div>
       )}

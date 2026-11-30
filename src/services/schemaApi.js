@@ -2165,6 +2165,22 @@ const annotateTestingNos = (rows) => {
 /** Types of work that enter the Order System pipeline (Assign Tester → Approval → Inform). */
 export const ORDER_SYSTEM_WORK_TYPES = ["System Actual", "System Dummy", "New System"];
 
+/**
+ * Whether a task's work type can be bulk-completed straight to "Complete" without the
+ * delivery form. System Actual / System Dummy / New System require manual inputs
+ * (system link / id / pass), so they are excluded. Everything else — Existing System
+ * Edit & Update, (Complaint Report) Error Received, Meeting — carries its details
+ * forward silently and can be completed in bulk.
+ */
+export const isBulkCompletableType = (typeOfWork) => {
+  const t = (typeOfWork || "").toString().trim();
+  if (!t) return false;
+  const normalized = t.replace(/\s+/g, " ").toLowerCase();
+  if (ORDER_SYSTEM_WORK_TYPES.some((w) => w.toLowerCase() === normalized)) return false;
+  if (/system\s*(actual|dummy)|new\s*system/i.test(t)) return false;
+  return true;
+};
+
 export const fetchTaskTesting = async () => {
   const { data, error } = await supabase
     .from("task_testing")
@@ -2309,6 +2325,27 @@ export const completeTaskSimple = async ({ taskId, remarks, madeByUserId }) => {
   if (remarks) patch.remarks = remarks;
   const { error } = await supabase.from(table).update(patch).eq("id", taskId);
   if (error) throw error;
+};
+
+/**
+ * Complete a single pending task to "Complete" WITHOUT the delivery form — the bulk-complete
+ * path. Only valid for types where {@link isBulkCompletableType} is true (never the system
+ * types). None of these enter the testing pipeline, so they are marked "Completed" directly
+ * and never move through "In Testing".
+ */
+export const bulkCompleteTask = async ({ task, remarks = "", madeByUserId }) => {
+  const typeOfWork = task.typeOfWork || task.type_of_work || "";
+  if (!isBulkCompletableType(typeOfWork)) {
+    throw new Error(
+      `"${typeOfWork || "This"}" requires delivery details and cannot be completed in bulk.`
+    );
+  }
+
+  // None of the bulk-completable types (Existing System Edit & Update, (Complaint Report)
+  // Error Received, Meeting, …) enter the testing pipeline: complete them directly to
+  // "Completed" without moving through "In Testing".
+  await completeTaskSimple({ taskId: task.id, remarks, madeByUserId });
+  return { delivery: false };
 };
 
 /** Task Update -> Pending: new expected delivery date + remark, task stays pending in DB. */

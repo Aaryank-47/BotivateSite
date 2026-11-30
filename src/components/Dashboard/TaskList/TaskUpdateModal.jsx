@@ -18,7 +18,9 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
   const isExistingSystem = /existing\s*system/i.test(typeOfWork);
   const isErrorReceived = /error\s*received/i.test(typeOfWork);
   // Error Received behaves like Existing System here: it's work on an already-delivered
-  // system, so show link / github / id / pass and prefill them from the system's record.
+  // system, so prefill link / github / id / pass from the system's record. These credential
+  // fields stay HIDDEN for Existing System Edit & Update, (Complain Report) Error Received and
+  // Meeting — the prefilled values are still carried forward silently on Complete.
   const isExistingLike = isExistingSystem || isErrorReceived;
   const [status, setStatus] = useState("");
   const [systemLink, setSystemLink] = useState(task.linkOfSystem || "");
@@ -64,9 +66,6 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
         if (!systemLink.trim()) return setError("System Link is required.");
         if (!loginId.trim()) return setError("Id is required.");
         if (!password.trim()) return setError("Pass is required.");
-      } else if (isExistingLike) {
-        if (!loginId.trim()) return setError("Id is required.");
-        if (!password.trim()) return setError("Pass is required.");
       }
     } else {
       if (!expectedDate) return setError("Expected Delivery Date is required.");
@@ -76,7 +75,9 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
     setSaving(true);
     try {
       if (status === "Complete") {
-        if (isSystemType) {
+        if (isSystemType || isNewSystem) {
+          // Only System Actual / System Dummy / New System enter the testing pipeline:
+          // Complete moves them to "In Testing" and queues an Assign Tester row.
           await completeTaskWithDelivery({
             task,
             systemLink: systemLink.trim(),
@@ -88,19 +89,9 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
             madeByName: userName,
           });
           requestCountsRefresh({ "pending-tasks": -1, "assign-tester": 1 });
-        } else if (isNewSystem || isExistingLike) {
-          await completeTaskWithDelivery({
-            task,
-            systemLink: systemLink.trim(),
-            githubLink: githubLink.trim(),
-            loginId: loginId.trim(),
-            password: password.trim(),
-            remarks: remarks.trim(),
-            madeByUserId: userId,
-            madeByName: userName,
-          });
-          requestCountsRefresh({ "pending-tasks": -1 });
         } else {
+          // Existing System Edit & Update, (Complaint Report) Error Received, Meeting:
+          // no testing pipeline — complete directly to "Completed", never "In Testing".
           await completeTaskSimple({
             taskId: task.id,
             remarks: remarks.trim(),
@@ -240,42 +231,9 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
               </Field>
             </>
           )}
-          {isExistingLike && (
-            <>
-              <Field full label="System Link">
-                <input
-                  className={inputClass}
-                  value={systemLink}
-                  onChange={(e) => setSystemLink(e.target.value)}
-                  placeholder="https://…"
-                />
-              </Field>
-              <Field full label="GitHub Link">
-                <input
-                  className={inputClass}
-                  value={githubLink}
-                  onChange={(e) => setGithubLink(e.target.value)}
-                  placeholder="https://github.com/…"
-                />
-              </Field>
-              <Field label="Id" required>
-                <input
-                  className={inputClass}
-                  value={loginId}
-                  onChange={(e) => setLoginId(e.target.value)}
-                  placeholder="System login id"
-                />
-              </Field>
-              <Field label="Pass" required>
-                <input
-                  className={inputClass}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="System password"
-                />
-              </Field>
-            </>
-          )}
+          {/* Existing System Edit & Update / (Complain Report) Error Received / Meeting:
+              System Link, GitHub Link, Id and Pass are intentionally NOT shown. Any values
+              prefilled from the system's prior delivery record are still saved on Complete. */}
           <Field full label="Remarks">
             <textarea
               className={inputClass}

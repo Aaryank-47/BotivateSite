@@ -10,9 +10,12 @@ import supabase from "../../../supabaseClient";
 
 import { TABLE_COLUMNS, transformSupabaseData, fetchMasterSheetLinkData } from "./dataTransform";
 import { PAGE_SIZE, fetchTasksByType, forwardTaskApi } from "./taskApi";
+import { isBulkCompletableType, bulkCompleteTask } from "../../../services/schemaApi";
+import { requestCountsRefresh } from "../../../utils/sidebarCounts";
 import { Button, LoadingState, ErrorState } from "./SubComponents";
 import TaskTable from "./TaskTable";
 import TaskUpdateModal from "./TaskUpdateModal";
+import BulkCompleteModal from "./BulkCompleteModal";
 import Select from "../shared/Select";
 
 export default function TaskList({
@@ -38,6 +41,11 @@ export default function TaskList({
     const [teamMembers1, setTeamMembers1] = useState([]);
     const [teamMembers2, setTeamMembers2] = useState([]);
     const [forwardingId, setForwardingId] = useState(null);
+    // Bulk complete (pending employee view): ids of selected quick-completable tasks + in-flight flag
+    const [selectedIds, setSelectedIds] = useState(() => new Set());
+    const [bulkCompleting, setBulkCompleting] = useState(false);
+    const [bulkError, setBulkError] = useState("");
+    const [showBulkModal, setShowBulkModal] = useState(false);
     const [currentUser, setCurrentUser] = useState("");
     const [userRole, setUserRole] = useState("");
     const [masterSheetData, setMasterSheetData] = useState(null);
@@ -392,6 +400,7 @@ export default function TaskList({
     // Page change: fetch that page and REPLACE the view's data. Selection is page-scoped, so it resets.
     const handlePageChange = async (newPage) => {
         if (newPage < 1 || newPage > totalPages || newPage === currentPage) return;
+        setSelectedIds(new Set());
         setPageLoading(true);
         try {
             await runPageLoad(viewTypes, newPage - 1, itemsPerPage);
@@ -404,12 +413,18 @@ export default function TaskList({
 
     // Page size change: back to page 1 at the new size
     const handleItemsPerPageChange = async (n) => {
-        setItemsPerPage(n);
+        const nextSize = Number(n);
+        if (!Number.isFinite(nextSize) || nextSize <= 0) return;
+        setSelectedIds(new Set());
+        setBulkError("");
+        setItemsPerPage(nextSize);
+        pageStateRef.current = { ...pageStateRef.current, pending: 1, completed: 1, itemsPerPage: nextSize };
         setPageLoading(true);
         try {
-            await runPageLoad(viewTypes, 0, n);
+            await runPageLoad(viewTypes, 0, nextSize);
         } catch (err) {
             console.error("Error loading tasks page:", err);
+            setBulkError(err?.message || "Failed to load tasks for the selected page size.");
         } finally {
             setPageLoading(false);
         }
@@ -539,8 +554,90 @@ export default function TaskList({
 
     const filteredTasks = getFilteredTasks();
 
+    // Bulk complete eligibility: pending employee view only, the active owner, and a work type
+    // that needs no delivery inputs (NOT System Actual / System Dummy / New System).
+    const isBulkEligible = (task) =>
+        type === "pending" &&
+        !isCompanyUser &&
+        canUserSubmitTask(task) &&
+        isBulkCompletableType(task.typeOfWork || task.type_of_work || "");
+
+    const eligibleTasks = filteredTasks.filter(isBulkEligible);
+    // Selection is scoped to the current page, so "select all" grabs exactly the loaded rows:
+    // page size 50 → up to 50 selected, 100 → up to 100, etc.
+    const allEligibleSelected =
+        eligibleTasks.length > 0 && eligibleTasks.every((t) => selectedIds.has(t.id));
+    const selectedCount = eligibleTasks.filter((t) => selectedIds.has(t.id)).length;
+    const someSelected = selectedCount > 0;
+
+    // Keep selection in sync with what's currently visible/eligible (filters, page, size, refresh)
+    useEffect(() => {
+        setSelectedIds((prev) => {
+            if (prev.size === 0) return prev;
+            const validIds = new Set(eligibleTasks.map((t) => t.id));
+            let changed = false;
+            const next = new Set();
+            prev.forEach((id) => {
+                if (validIds.has(id)) next.add(id);
+                else changed = true;
+            });
+            return changed ? next : prev;
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pendingData, historyData, searchTerm, filterParty, filterAssignedMember, filterStatus, filterPriority, type, itemsPerPage]);
+
+    const toggleSelectTask = (task) => {
+        if (!isBulkEligible(task)) return;
+        setBulkError("");
+        setSelectedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(task.id)) next.delete(task.id);
+            else next.add(task.id);
+            return next;
+        });
+    };
+
+    const toggleSelectAll = () => {
+        setBulkError("");
+        setSelectedIds(() =>
+            allEligibleSelected ? new Set() : new Set(eligibleTasks.map((t) => t.id))
+        );
+    };
+
+    const handleBulkComplete = async ({ remarks = "" } = {}) => {
+        const tasks = eligibleTasks.filter((t) => selectedIds.has(t.id));
+        if (tasks.length === 0) return;
+        setBulkError("");
+        setBulkCompleting(true);
+        const byUserId = userFilterData?.userId ?? userFilterData?.id ?? null;
+        const byName = userFilterData?.name || userFilterData?.username || getCurrentUser();
+        let done = 0;
+        const failed = [];
+        for (const task of tasks) {
+            try {
+                await bulkCompleteTask({ task, remarks, madeByUserId: byUserId, madeByName: byName });
+                done += 1;
+            } catch (e) {
+                console.error("Bulk complete failed for task", task.id, e);
+                failed.push(task.taskNo || task.id);
+            }
+        }
+        if (done > 0) requestCountsRefresh({ "pending-tasks": -done });
+        setSelectedIds(new Set());
+        setBulkCompleting(false);
+        setShowBulkModal(false);
+        if (failed.length > 0) {
+            setBulkError(
+                `${failed.length} task(s) could not be completed: ${failed.join(", ")}.`
+            );
+        }
+        await fetchTasks("both");
+        if (typeof onRefreshStats === "function") onRefreshStats();
+    };
+
     const handleTaskUpdated = async () => {
         setUpdatingTask(null);
+        setSelectedIds(new Set());
         await fetchTasks("both");
         if (typeof onRefreshStats === "function") onRefreshStats();
     };
@@ -736,6 +833,34 @@ export default function TaskList({
 
             </div>
 
+            {/* Bulk complete bar — pending employee view, only for quick-completable work types
+                (Existing System Edit & Update, Complaint Report / Error Received, Meeting) */}
+            {type === "pending" && !isCompanyUser && (eligibleTasks.length > 0 || bulkError) && (
+                <div className="flex flex-wrap items-center justify-end gap-3">
+                    {bulkError && (
+                        <p className="mr-auto text-xs text-red-600">{bulkError}</p>
+                    )}
+                    {eligibleTasks.length > 0 && (
+                        <>
+                            <span className="text-xs text-gray-500">
+                                {selectedCount} selected
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setBulkError("");
+                                    setShowBulkModal(true);
+                                }}
+                                disabled={bulkCompleting || selectedCount === 0}
+                                className="px-4 py-1 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                                {`Update${selectedCount > 0 ? ` (${selectedCount})` : ""}`}
+                            </button>
+                        </>
+                    )}
+                </div>
+            )}
+
             {/* Tasks Table (shared DataTable: desktop table / mobile cards + pagination footer) */}
             <div
                 className={`flex flex-col flex-1 min-h-0 overflow-hidden bg-white border border-gray-100 rounded-2xl shadow-sm transition-opacity ${pageLoading ? "opacity-60 pointer-events-none" : ""}`}
@@ -746,6 +871,14 @@ export default function TaskList({
                     filteredColumns={filteredColumns}
                     onUpdateRow={setUpdatingTask}
                     isTaskSelectable={isTaskSelectable}
+                    isBulkEligible={isBulkEligible}
+                    selectedIds={selectedIds}
+                    onToggleSelect={toggleSelectTask}
+                    onToggleSelectAll={toggleSelectAll}
+                    allEligibleSelected={allEligibleSelected}
+                    someSelected={someSelected}
+                    hasEligible={eligibleTasks.length > 0}
+                    bulkCompleting={bulkCompleting}
                     isCompanyUser={isCompanyUser}
                     isAdminUser={isAdminUser}
                     type={type}
@@ -761,6 +894,18 @@ export default function TaskList({
                     totalResults={totalResults}
                 />
             </div>
+
+            {showBulkModal && (
+                <BulkCompleteModal
+                    count={selectedCount}
+                    saving={bulkCompleting}
+                    error={bulkError}
+                    onClose={() => {
+                        if (!bulkCompleting) setShowBulkModal(false);
+                    }}
+                    onConfirm={handleBulkComplete}
+                />
+            )}
 
             {updatingTask && (
                 <TaskUpdateModal

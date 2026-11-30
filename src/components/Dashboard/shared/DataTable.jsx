@@ -1,7 +1,6 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import DragScrollTable from './DragScrollTable';
-import Select from "./Select";
 
 /**
  * DataTable Component
@@ -123,15 +122,16 @@ const DataTable = ({
         <div className="px-4 py-2.5 border-t border-gray-200 bg-gray-50 flex items-center justify-between gap-4 rounded-b-lg">
           {/* Left Side: Row Dropdown */}
           <div className="flex items-center gap-2">
-            <Select
+            <select
               value={itemsPerPage}
               onChange={(e) => onItemsPerPageChange(Number(e.target.value))}
-              className="border border-gray-300 rounded-md px-2 py-1 focus:outline-none focus:border-indigo-500 bg-white font-medium text-xs md:text-sm shadow-sm"
+              aria-label="Rows per page"
+              className="border border-gray-300 rounded-md pl-2.5 pr-8 py-1 focus:outline-none focus:border-indigo-500 bg-white font-medium text-xs md:text-sm shadow-sm"
             >
               {[50, 100, 200, 300].map(val => (
                 <option key={val} value={val}>{val}</option>
               ))}
-            </Select>
+            </select>
             <span className="text-[10px] md:text-sm text-gray-500 whitespace-nowrap font-medium hidden sm:inline">
               {totalResults > 0 ? ((currentPage - 1) * itemsPerPage) + 1 : 0}-{Math.min(currentPage * itemsPerPage, totalResults)} of {totalResults}
             </span>

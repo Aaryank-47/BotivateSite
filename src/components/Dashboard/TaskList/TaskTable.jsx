@@ -19,7 +19,7 @@ const tdClass =
 
 /** Fixed widths so every row lines up cleanly */
 const COL = {
-  select: { width: 90 },
+  select: { width: 120 },
   forward: { width: 100 },
   assignedBy: { width: 120 },
   member1: { width: 140 },
@@ -194,6 +194,14 @@ export default function TaskTable({
   filteredColumns,
   onUpdateRow,
   isTaskSelectable,
+  isBulkEligible = () => false,
+  selectedIds = null,
+  onToggleSelect = () => {},
+  onToggleSelectAll = () => {},
+  allEligibleSelected = false,
+  someSelected = false,
+  hasEligible = false,
+  bulkCompleting = false,
   isCompanyUser,
   isAdminUser,
   type,
@@ -216,8 +224,28 @@ export default function TaskTable({
   // Forward column only for admin/superadmin (canForward), not HOD/employees
   const showForward = !isCompanyUser && type === "pending" && canForward;
 
+  const actionHeader = (
+    <div className="flex items-center justify-center gap-2">
+      <span>Action</span>
+      {hasEligible && (
+        <input
+          type="checkbox"
+          checked={allEligibleSelected}
+          ref={(el) => {
+            if (el) el.indeterminate = someSelected && !allEligibleSelected;
+          }}
+          onChange={onToggleSelectAll}
+          onMouseDown={(e) => e.stopPropagation()}
+          disabled={bulkCompleting}
+          title="Select all completable tasks on this page"
+          className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer disabled:opacity-50"
+        />
+      )}
+    </div>
+  );
+
   const headers = [
-    ...(showSelect ? [{ label: "Action", width: COL.select.width }] : []),
+    ...(showSelect ? [{ label: actionHeader, width: COL.select.width }] : []),
     ...(showForward ? [{ label: "Forward", width: COL.forward.width }] : []),
     ...(showAssignmentCols
       ? [
@@ -265,20 +293,34 @@ export default function TaskTable({
             className={`${tdClass} text-center align-middle${getFirstCellClass()}`}
             style={cellStyle("select", type)}
           >
-            <div className="flex items-center justify-center">
-              <button
-                type="button"
-                onClick={() => onUpdateRow?.(task)}
-                disabled={!isTaskSelectable(task)}
-                title={
-                  isTaskSelectable(task)
-                    ? "Update task"
-                    : "Only the assigned owner can update this task"
-                }
-                className="px-3 py-1 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                Update
-              </button>
+            <div className="flex items-center justify-center gap-2">
+              {isBulkEligible(task) ? (
+                // Quick-completable types: select for the top bulk "Update" action (no per-row button)
+                <input
+                  type="checkbox"
+                  checked={!!selectedIds && selectedIds.has(task.id)}
+                  onChange={() => onToggleSelect(task)}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  disabled={bulkCompleting}
+                  title="Select to update (mark complete) in bulk"
+                  className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"
+                />
+              ) : (
+                // System types (New System / System Actual / System Dummy): need the delivery form
+                <button
+                  type="button"
+                  onClick={() => onUpdateRow?.(task)}
+                  disabled={!isTaskSelectable(task)}
+                  title={
+                    isTaskSelectable(task)
+                      ? "Update task"
+                      : "Only the assigned owner can update this task"
+                  }
+                  className="px-3 py-1 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Update
+                </button>
+              )}
             </div>
           </td>
         )}
@@ -422,6 +464,10 @@ export default function TaskTable({
       filteredColumns={filteredColumns}
       onUpdateRow={onUpdateRow}
       isTaskSelectable={isTaskSelectable}
+      isBulkEligible={isBulkEligible}
+      selectedIds={selectedIds}
+      onToggleSelect={onToggleSelect}
+      bulkCompleting={bulkCompleting}
       isCompanyUser={isCompanyUser}
       type={type}
       canForwardRow={canForwardRow}
