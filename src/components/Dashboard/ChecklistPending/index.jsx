@@ -24,11 +24,12 @@ import {
   updateChecklistTask,
   fetchWeeklyCalls,
   updateWeeklyCall,
-  fetchMISTasks,
+  fetchMISOccurrences,
   updateMISTaskStatus,
 } from "../../../services/schemaApi";
 import { useDelegationTasks } from "../DelegationTasks";
 import DataTable from "../shared/DataTable";
+import { getMisTaskCycleInfo } from "../../../utils/misTaskSchedule";
 
 function formatDate(value) {
   if (!value) return "—";
@@ -132,7 +133,7 @@ function ChecklistUpdateModal({ task, onClose, onDone }) {
     setError("");
     try {
       const proof_url = await fileToDataUrl(proofFile);
-      await updateChecklistTask(task.id || task.checklist_task_id, {
+      await updateChecklistTask(task.occurrence_id || task.id || task.checklist_task_id, {
         status,
         remarks,
         ...(proof_url ? { proof_url } : {}),
@@ -621,12 +622,13 @@ function getChecklistDelay(task) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  if (task.occurrence_date) {
+  if (task.occurrence_date || task.due_date) {
     try {
-      const scheduled = new Date(task.occurrence_date + "T00:00:00");
+      const scheduled = new Date(String(task.occurrence_date || task.due_date).slice(0, 10) + "T00:00:00");
       scheduled.setHours(0, 0, 0, 0);
       if (isDone) {
-        const doneDate = task.actual_date || task.updated_at ? new Date(task.actual_date || task.updated_at) : today;
+        const rawDone = task.actual_date || task.completed_at || task.updated_at;
+        const doneDate = rawDone ? new Date(rawDone) : today;
         doneDate.setHours(0, 0, 0, 0);
         const diff = Math.round((doneDate - scheduled) / (1000 * 60 * 60 * 24));
         return diff > 0 ? diff : 0;
@@ -696,9 +698,28 @@ function getChecklistDelay(task) {
 function getWeeklyCallDelay(task) {
   if (!task) return null;
   const isDone = String(task.status || "").toLowerCase() === "completed";
-  if (isDone) return 0;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
+
+  if (task.occurrence_date || task.due_date) {
+    try {
+      const scheduled = new Date(String(task.occurrence_date || task.due_date).slice(0, 10) + "T00:00:00");
+      scheduled.setHours(0, 0, 0, 0);
+      if (isDone) {
+        const rawDone = task.actual_date || task.completed_at || task.updated_at;
+        const doneDate = rawDone ? new Date(rawDone) : today;
+        doneDate.setHours(0, 0, 0, 0);
+        const diff = Math.round((doneDate - scheduled) / (1000 * 60 * 60 * 24));
+        return diff > 0 ? diff : 0;
+      }
+      const diff = Math.round((today - scheduled) / (1000 * 60 * 60 * 24));
+      return diff > 0 ? diff : 0;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (isDone) return 0;
 
   if (Array.isArray(task.calling_days) && task.calling_days.length > 0) {
     try {
@@ -815,26 +836,17 @@ function useChecklistPanel({ userRole, user, userFilterData }) {
     );
   }, [rows, seesAllChecklist, currentUserId]);
 
-  const currentAndNextDateRows = useMemo(() => {
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    const tomorrowStr = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}`;
-
-    return scopedRows.filter((r) => {
-      if (!r.occurrence_date) return true;
-      const d = String(r.occurrence_date).slice(0, 10);
-      return d === todayStr || d === tomorrowStr;
-    });
-  }, [scopedRows]);
-
+  // Keep all past & current pending occurrences visible; sort oldest due first
   const pending = useMemo(
     () =>
-      currentAndNextDateRows.filter(
-        (r) => String(r.status || "").toLowerCase() !== "completed"
-      ),
-    [currentAndNextDateRows]
+      scopedRows
+        .filter((r) => String(r.status || "").toLowerCase() !== "completed")
+        .sort((a, b) => {
+          const da = a.occurrence_date ? new Date(a.occurrence_date + "T00:00:00").getTime() : Number.MAX_SAFE_INTEGER;
+          const db = b.occurrence_date ? new Date(b.occurrence_date + "T00:00:00").getTime() : Number.MAX_SAFE_INTEGER;
+          return da - db;
+        }),
+    [scopedRows]
   );
   useEffect(() => {
     publishCount("checklist-pending:checklist", pending.length);
@@ -842,10 +854,14 @@ function useChecklistPanel({ userRole, user, userFilterData }) {
 
   const completed = useMemo(
     () =>
-      currentAndNextDateRows.filter(
-        (r) => String(r.status || "").toLowerCase() === "completed"
-      ),
-    [currentAndNextDateRows]
+      scopedRows
+        .filter((r) => String(r.status || "").toLowerCase() === "completed")
+        .sort((a, b) => {
+          const ta = new Date(a.actual_date || a.completed_at || a.updated_at || a.created_at || 0).getTime();
+          const tb = new Date(b.actual_date || b.completed_at || b.updated_at || b.created_at || 0).getTime();
+          return tb - ta;
+        }),
+    [scopedRows]
   );
 
   const filtered = useMemo(() => {
@@ -932,13 +948,19 @@ function useChecklistPanel({ userRole, user, userFilterData }) {
             <span className="text-slate-400">—</span>
           ) : (
             <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                 delay > 0
-                  ? "bg-red-50 text-red-700 ring-1 ring-red-200"
-                  : "bg-slate-100 text-slate-700"
+                  ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                  : r.is_today && statusTab !== "completed"
+                  ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+                  : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
               }`}
             >
-              {delay > 0 ? `+${delay}d` : "0d"}
+              {delay > 0
+                ? `Overdue (+${delay}d)`
+                : r.is_today && statusTab !== "completed"
+                ? "Due Today"
+                : "On Time"}
             </span>
           )}
         </td>
@@ -994,13 +1016,19 @@ function useChecklistPanel({ userRole, user, userFilterData }) {
           <div>
             <span className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1">Delay</span>
             <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                 delay > 0
-                  ? "bg-red-50 text-red-700 ring-1 ring-red-200"
-                  : "bg-slate-100 text-slate-700"
+                  ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                  : r.is_today && statusTab !== "completed"
+                  ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+                  : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
               }`}
             >
-              {delay > 0 ? `+${delay}d` : "0d"}
+              {delay > 0
+                ? `Overdue (+${delay}d)`
+                : r.is_today && statusTab !== "completed"
+                ? "Due Today"
+                : "On Time"}
             </span>
           </div>
           <div className="col-span-2">
@@ -1104,27 +1132,6 @@ const WEEKLY_COMPLETED_HEADERS = [
   "Delay",
 ];
 
-function getCurrentWeekRange() {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const dayOfWeek = now.getDay();
-  const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-  const monday = new Date(now);
-  monday.setDate(now.getDate() - diffToMonday);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  return { monday, sunday };
-}
-
-function isInCurrentWeek(dateStr) {
-  if (!dateStr) return true;
-  const d = new Date(dateStr + "T00:00:00");
-  if (isNaN(d)) return true;
-  d.setHours(0, 0, 0, 0);
-  const { monday, sunday } = getCurrentWeekRange();
-  return d >= monday && d <= sunday;
-}
-
 function useWeeklyPanel({ userRole, user, userFilterData, onEscalate }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1206,17 +1213,17 @@ function useWeeklyPanel({ userRole, user, userFilterData, onEscalate }) {
     });
   }, [rows, seesAllWeekly, currentUserId, currentUserNames]);
 
-  const currentWeekRows = useMemo(
-    () => scopedRows.filter((r) => isInCurrentWeek(r.occurrence_date)),
-    [scopedRows]
-  );
-
+  // Keep all past & current pending weekly call occurrences visible; sort oldest due first
   const pending = useMemo(
     () =>
-      currentWeekRows.filter(
-        (r) => String(r.status || "").toLowerCase() !== "completed"
-      ),
-    [currentWeekRows]
+      scopedRows
+        .filter((r) => String(r.status || "").toLowerCase() !== "completed")
+        .sort((a, b) => {
+          const da = a.occurrence_date ? new Date(a.occurrence_date + "T00:00:00").getTime() : Number.MAX_SAFE_INTEGER;
+          const db = b.occurrence_date ? new Date(b.occurrence_date + "T00:00:00").getTime() : Number.MAX_SAFE_INTEGER;
+          return da - db;
+        }),
+    [scopedRows]
   );
   useEffect(() => {
     publishCount("checklist-pending:weekly", pending.length);
@@ -1224,10 +1231,14 @@ function useWeeklyPanel({ userRole, user, userFilterData, onEscalate }) {
 
   const completed = useMemo(
     () =>
-      currentWeekRows.filter(
-        (r) => String(r.status || "").toLowerCase() === "completed"
-      ),
-    [currentWeekRows]
+      scopedRows
+        .filter((r) => String(r.status || "").toLowerCase() === "completed")
+        .sort((a, b) => {
+          const ta = new Date(a.actual_date || a.completed_at || a.updated_at || a.created_at || 0).getTime();
+          const tb = new Date(b.actual_date || b.completed_at || b.updated_at || b.created_at || 0).getTime();
+          return tb - ta;
+        }),
+    [scopedRows]
   );
 
   const filtered = useMemo(() => {
@@ -1316,13 +1327,19 @@ function useWeeklyPanel({ userRole, user, userFilterData, onEscalate }) {
             <span className="text-slate-400">—</span>
           ) : (
             <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                 delay > 0
-                  ? "bg-red-50 text-red-700 ring-1 ring-red-200"
-                  : "bg-slate-100 text-slate-700"
+                  ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                  : r.is_today && statusTab !== "completed"
+                  ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+                  : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
               }`}
             >
-              {delay > 0 ? `+${delay}d` : "0d"}
+              {delay > 0
+                ? `Overdue (+${delay}d)`
+                : r.is_today && statusTab !== "completed"
+                ? "Due Today"
+                : "On Time"}
             </span>
           )}
         </td>
@@ -1389,13 +1406,19 @@ function useWeeklyPanel({ userRole, user, userFilterData, onEscalate }) {
           <div>
             <span className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1">Delay</span>
             <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                 delay > 0
-                  ? "bg-red-50 text-red-700 ring-1 ring-red-200"
-                  : "bg-slate-100 text-slate-700"
+                  ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                  : r.is_today && statusTab !== "completed"
+                  ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+                  : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
               }`}
             >
-              {delay > 0 ? `+${delay}d` : "0d"}
+              {delay > 0
+                ? `Overdue (+${delay}d)`
+                : r.is_today && statusTab !== "completed"
+                ? "Due Today"
+                : "On Time"}
             </span>
           </div>
         </div>
@@ -1469,8 +1492,9 @@ function useWeeklyPanel({ userRole, user, userFilterData, onEscalate }) {
 }
 
 /* ── MIS Tasks Update Modal ─────────────────────────────────────────────── */
-function MISUpdateModal({ task, onClose, onDone }) {
-  const [status, setStatus] = useState(task?.status || "Completed");
+function MISUpdateModal({ task, currentUserId, onClose, onDone }) {
+  const cycle = useMemo(() => task?._cycle || getMisTaskCycleInfo(task), [task]);
+  const [status, setStatus] = useState(cycle?.status || task?.status || "Completed");
   const [remarks, setRemarks] = useState(task?.remarks || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -1480,7 +1504,13 @@ function MISUpdateModal({ task, onClose, onDone }) {
     setSaving(true);
     setError("");
     try {
-      await updateMISTaskStatus(task.id, status, remarks);
+      await updateMISTaskStatus(
+        task.id,
+        status,
+        remarks,
+        cycle?.scheduledDateStr || null,
+        currentUserId || null
+      );
       onDone?.();
       onClose();
     } catch (err) {
@@ -1499,7 +1529,11 @@ function MISUpdateModal({ task, onClose, onDone }) {
           <div>
             <h3 className="text-lg font-bold text-slate-900">Update MIS Task</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {task.order?.serial_number ? `${task.order.serial_number} — ${task.order.party_name}` : "Daily / Weekly MIS Task"}
+              {task.order?.serial_number
+                ? `${task.order.serial_number} — ${task.order.party_name}`
+                : task.managed_companies?.length
+                ? task.managed_companies.join(", ")
+                : "Daily / Weekly MIS Task"}
             </p>
           </div>
           <button onClick={onClose} className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition">
@@ -1514,10 +1548,23 @@ function MISUpdateModal({ task, onClose, onDone }) {
         )}
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1">
-            <div className="text-xs font-bold text-indigo-700 uppercase tracking-wider">{task.task_name}</div>
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-indigo-700 uppercase tracking-wider">{task.task_name}</div>
+              {cycle?.timeliness && (
+                <span className={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${cycle.timeliness.badgeClass}`}>
+                  {cycle.timeliness.label}
+                </span>
+              )}
+            </div>
             {task.description && <div className="text-xs text-slate-600">{task.description}</div>}
-            <div className="text-[11px] text-slate-400 font-medium">Assigned Day: <span className="text-slate-700 font-semibold">{task.day_name || "Monday"}</span></div>
+            <div className="text-[11px] text-slate-400 font-medium">
+              Assigned Date:{" "}
+              <span className="text-slate-700 font-semibold">
+                {cycle?.formattedDate || "—"}
+              </span>
+              {task.day_name ? ` (${task.day_name})` : ""}
+            </div>
           </div>
 
           <div>
@@ -1587,24 +1634,21 @@ function MISUpdateModal({ task, onClose, onDone }) {
 /* ── MIS Tasks Headers ───────────────────────────────────────────────────── */
 const MIS_PENDING_HEADERS = [
   "Action",
-  "Order",
+  "Company / Order",
   "Task Name",
   "Description",
-  "Assigned Day",
-  "Assigned To",
-  "Status",
-  "Created",
+  "Assigned Date",
+  "Due Status",
 ];
 
 const MIS_COMPLETED_HEADERS = [
   "Action",
-  "Order",
+  "Company / Order",
   "Task Name",
   "Description",
-  "Assigned Day",
-  "Assigned To",
-  "Status",
+  "Assigned Date",
   "Completed At",
+  "Due Status",
   "Remarks",
 ];
 
@@ -1613,10 +1657,21 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [dueFilter, setDueFilter] = useState("all");
   const [statusTab, setStatusTab] = useState("pending");
   const [updateItem, setUpdateItem] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(50);
+  const [expandedCompanyRows, setExpandedCompanyRows] = useState(() => new Set());
+
+  const toggleCompanyRow = useCallback((id) => {
+    setExpandedCompanyRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   const session = useMemo(() => {
     try {
@@ -1646,7 +1701,7 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await fetchMISTasks({
+      const data = await fetchMISOccurrences({
         userId: currentUserId,
         username: currentUsername,
         userRole: role,
@@ -1665,9 +1720,23 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
     load();
   }, [load]);
 
-  const pending = useMemo(
-    () => rows.filter((r) => String(r.status || "").toLowerCase() !== "completed"),
+  const enrichedRows = useMemo(
+    () => rows.map((r) => ({ ...r, _cycle: r._cycle || getMisTaskCycleInfo(r) })),
     [rows]
+  );
+
+  // Keep all pending tasks across weeks visible; sort oldest due/overdue first.
+  const pending = useMemo(
+    () =>
+      enrichedRows
+        .filter((r) => !r._cycle.isCompleted)
+        .sort((a, b) => {
+          const da = a._cycle.scheduledDate ? a._cycle.scheduledDate.getTime() : Number.MAX_SAFE_INTEGER;
+          const db = b._cycle.scheduledDate ? b._cycle.scheduledDate.getTime() : Number.MAX_SAFE_INTEGER;
+          if (da !== db) return da - db;
+          return Number(a.id || 0) - Number(b.id || 0);
+        }),
+    [enrichedRows]
   );
 
   useEffect(() => {
@@ -1675,12 +1744,22 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
   }, [pending.length]);
 
   const completed = useMemo(
-    () => rows.filter((r) => String(r.status || "").toLowerCase() === "completed"),
-    [rows]
+    () =>
+      enrichedRows
+        .filter((r) => r._cycle.isCompleted)
+        .sort((a, b) => {
+          const ta = new Date(a.last_completed_at || a.updated_at || a.created_at || 0).getTime();
+          const tb = new Date(b.last_completed_at || b.updated_at || b.created_at || 0).getTime();
+          return tb - ta;
+        }),
+    [enrichedRows]
   );
 
   const filtered = useMemo(() => {
-    const base = statusTab === "completed" ? completed : pending;
+    let base = statusTab === "completed" ? completed : pending;
+    if (dueFilter !== "all") {
+      base = base.filter((r) => r._cycle.timeliness.code === dueFilter);
+    }
     const q = search.trim().toLowerCase();
     if (!q) return base;
     return base.filter(
@@ -1688,15 +1767,18 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
         String(r.task_name || "").toLowerCase().includes(q) ||
         String(r.order?.serial_number || "").toLowerCase().includes(q) ||
         String(r.order?.party_name || "").toLowerCase().includes(q) ||
+        (r.managed_companies || []).join(" ").toLowerCase().includes(q) ||
         String(r.assigned_user?.name || "").toLowerCase().includes(q) ||
         String(r.day_name || "").toLowerCase().includes(q) ||
-        String(r.status || "").toLowerCase().includes(q)
+        String(r.status || "").toLowerCase().includes(q) ||
+        String(r._cycle.formattedDate || "").toLowerCase().includes(q) ||
+        String(r._cycle.timeliness.label || "").toLowerCase().includes(q)
     );
-  }, [statusTab, pending, completed, search]);
+  }, [statusTab, pending, completed, dueFilter, search]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, statusTab]);
+  }, [search, statusTab, dueFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / itemsPerPage));
   const paginated = useMemo(
@@ -1705,9 +1787,17 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
   );
 
   const renderRow = (r) => {
-    const assignedName = r.assigned_user?.name || r.assigned_user?.username || (r.assigned_user_id ? `User #${r.assigned_user_id}` : "—");
     const orderSerial = r.order?.serial_number;
     const partyName = r.order?.party_name;
+    const companies = Array.isArray(r.managed_companies) ? r.managed_companies : [];
+    const cycle = r._cycle || getMisTaskCycleInfo(r);
+    const tl = cycle.timeliness;
+    const datePillCls =
+      !cycle.isCompleted && tl.code === "overdue"
+        ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+        : !cycle.isCompleted && tl.code === "due_today"
+        ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+        : "bg-indigo-50 text-indigo-700";
 
     return (
       <tr key={r.id} className="hover:bg-slate-50/60 transition">
@@ -1726,41 +1816,64 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
               <div className="font-mono text-xs font-bold text-indigo-700">{orderSerial}</div>
               <div className="text-xs text-slate-700">{partyName}</div>
             </>
-          ) : (
+          ) : companies.length > 0 ? (() => {
+            const isExpanded = expandedCompanyRows.has(r.id);
+            const visibleCompanies = isExpanded ? companies : companies.slice(0, 2);
+            return (
+              <div className="flex flex-wrap justify-center gap-1 max-w-[240px] mx-auto" title={companies.join(", ")}>
+                {visibleCompanies.map((c) => (
+                  <span key={c} className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                    {c}
+                  </span>
+                ))}
+                {companies.length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleCompanyRow(r.id)}
+                    className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer transition"
+                  >
+                    {isExpanded ? "Show less" : `+${companies.length - 2} more`}
+                  </button>
+                )}
+              </div>
+            );
+          })() : (
             <span className="text-xs text-slate-400">General MIS</span>
           )}
         </td>
         <td className="px-4 py-3 text-center align-middle font-medium text-slate-800">
           {r.task_name || "—"}
         </td>
-        <td className="px-4 py-3 text-center align-middle text-xs text-slate-500 max-w-xs truncate">
+        <td className="px-4 py-3 text-center align-middle text-xs text-slate-600 min-w-[260px] max-w-lg whitespace-normal break-words leading-relaxed">
           {r.description || "—"}
         </td>
-        <td className="px-4 py-3 text-center align-middle">
-          <span className="inline-flex rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
-            {r.day_name || "Monday"}
-          </span>
-        </td>
-        <td className="px-4 py-3 text-center align-middle text-xs text-slate-700">
-          {assignedName}
-        </td>
-        <td className="px-4 py-3 text-center align-middle">
+        <td className="px-4 py-3 text-center align-middle whitespace-nowrap">
           <span
-            className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusStyle(
-              r.status
-            )}`}
+            title={r.day_name || ""}
+            className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${datePillCls}`}
           >
-            {r.status || "Pending"}
+            {cycle.formattedDate}
           </span>
         </td>
-        <td className="px-4 py-3 text-center text-slate-500 align-middle">
-          {statusTab === "completed"
-            ? formatDate(r.last_completed_at || r.updated_at || r.created_at)
-            : formatDate(r.created_at)}
-        </td>
-        {statusTab === "completed" && (
-          <td className="px-4 py-3 text-center text-xs text-slate-500 align-middle">
-            {r.remarks || "—"}
+        {statusTab === "completed" ? (
+          <>
+            <td className="px-4 py-3 text-center text-slate-500 align-middle whitespace-nowrap">
+              {formatDate(r.last_completed_at || r.updated_at || r.created_at)}
+            </td>
+            <td className="px-4 py-3 text-center align-middle whitespace-nowrap">
+              <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${tl.badgeClass}`}>
+                {tl.label}
+              </span>
+            </td>
+            <td className="px-4 py-3 text-center text-xs text-slate-500 align-middle">
+              {r.remarks || "—"}
+            </td>
+          </>
+        ) : (
+          <td className="px-4 py-3 text-center align-middle whitespace-nowrap">
+            <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${tl.badgeClass}`}>
+              {tl.label}
+            </span>
           </td>
         )}
       </tr>
@@ -1768,7 +1881,8 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
   };
 
   const renderCard = (r) => {
-    const assignedName = r.assigned_user?.name || r.assigned_user?.username || "—";
+    const cycle = r._cycle || getMisTaskCycleInfo(r);
+    const tl = cycle.timeliness;
     return (
       <div key={r.id} className="p-4 sm:p-5 flex flex-col gap-4 transition-all duration-300 rounded-2xl shadow-sm border border-gray-100 relative overflow-hidden bg-white hover:shadow-md">
         <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-purple-500 opacity-80"></div>
@@ -1777,11 +1891,15 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
             <span className="font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-purple-600 text-lg tracking-tight">
               {r.task_name || "—"}
             </span>
-            {r.order?.serial_number && (
+            {r.order?.serial_number ? (
               <p className="text-xs font-medium text-gray-500 mt-0.5">
                 {r.order.serial_number} — {r.order.party_name}
               </p>
-            )}
+            ) : r.managed_companies?.length > 0 ? (
+              <p className="text-xs font-medium text-gray-500 mt-0.5">
+                {r.managed_companies.join(", ")}
+              </p>
+            ) : null}
           </div>
           <button
             type="button"
@@ -1791,17 +1909,37 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
             Update
           </button>
         </div>
-        <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 p-3 rounded-xl border border-slate-100">
-          <div>
-            <span className="text-gray-400 block font-semibold">Assigned Day</span>
-            <span className="font-medium text-indigo-700">{r.day_name || "Monday"}</span>
+        <div className="flex flex-col gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-100">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <span className="text-gray-400 block font-semibold">Assigned Date</span>
+              <span className="font-medium text-indigo-700">{cycle.formattedDate}</span>
+            </div>
+            <div className="text-right">
+              <span className="text-gray-400 block font-semibold mb-0.5">Due Status</span>
+              <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${tl.badgeClass}`}>
+                {tl.label}
+              </span>
+            </div>
           </div>
-          <div>
-            <span className="text-gray-400 block font-semibold">Assigned To</span>
-            <span className="font-medium text-slate-800">{assignedName}</span>
-          </div>
+          {statusTab === "completed" && (
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
+              <div>
+                <span className="text-gray-400 block font-semibold">Completed At</span>
+                <span className="font-medium text-slate-700">
+                  {formatDate(r.last_completed_at || r.updated_at || r.created_at)}
+                </span>
+              </div>
+              {r.remarks && (
+                <div className="text-right">
+                  <span className="text-gray-400 block font-semibold">Remarks</span>
+                  <span className="text-slate-600">{r.remarks}</span>
+                </div>
+              )}
+            </div>
+          )}
           {r.description && (
-            <div className="col-span-2 text-slate-600">
+            <div className="text-slate-600">
               {r.description}
             </div>
           )}
@@ -1828,6 +1966,17 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
           className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500/30"
         />
       </div>
+      <select
+        value={dueFilter}
+        onChange={(e) => setDueFilter(e.target.value)}
+        aria-label="Filter by due status"
+        className="flex-shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500/30"
+      >
+        <option value="all">All Status</option>
+        <option value="overdue">Overdue</option>
+        <option value="due_today">Due Today</option>
+        <option value="on_time">On Time</option>
+      </select>
       <button
         type="button"
         onClick={load}
@@ -1850,7 +1999,7 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
             renderRow={renderRow}
             renderCard={renderCard}
             headers={statusTab === "completed" ? MIS_COMPLETED_HEADERS : MIS_PENDING_HEADERS}
-            minWidth="min-w-[750px]"
+            minWidth={statusTab === "completed" ? "min-w-[920px]" : "min-w-[820px]"}
             currentPage={currentPage}
             totalPages={totalPages}
             itemsPerPage={itemsPerPage}
@@ -1864,6 +2013,7 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
       {updateItem && (
         <MISUpdateModal
           task={updateItem}
+          currentUserId={currentUserId}
           onClose={() => setUpdateItem(null)}
           onDone={load}
         />
@@ -1871,7 +2021,7 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
     </div>
   );
 
-  return { header, body };
+  return { header, body, pendingCount: pending.length };
 }
 
 /* ── Main Pending shell ─────────────────────────────────────────────────── */
@@ -1929,6 +2079,15 @@ export default function ChecklistPending({
               >
                 <Icon className="h-4 w-4" />
                 {t.label}
+                {t.id === "mis-tasks" && misTasks.pendingCount > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                      active ? "bg-white/25 text-white" : "bg-indigo-100 text-indigo-700"
+                    }`}
+                  >
+                    {misTasks.pendingCount}
+                  </span>
+                )}
               </button>
             );
           })}

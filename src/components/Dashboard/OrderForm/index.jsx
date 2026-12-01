@@ -17,10 +17,13 @@ import {
   createSystemsForParty,
   fetchCompanies,
   fetchAllUsersForAdmin,
+  notifyOrderReceived,
 } from "../../../services/schemaApi";
 import Select from "../shared/Select";
 import SearchableDropdown from "../../SearchableDropdown";
 import { readQuotation } from "../../../utils/quotationParser";
+
+const PHONE_RE = /^\+?[0-9][0-9 -]{8,18}$/;
 
 const MAX_INLINE_BYTES = 1.5 * 1024 * 1024;
 
@@ -159,6 +162,16 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
       .catch(() => {});
   }, []);
 
+  const partyKey = form.party_name.trim().toLowerCase();
+  const matchedCompany = partyKey
+    ? companiesList.find(
+        (c) =>
+          (c.name || "").trim().toLowerCase() === partyKey ||
+          (c._label || "").trim().toLowerCase() === partyKey
+      ) || null
+    : null;
+  const isNewParty = Boolean(partyKey) && !matchedCompany;
+
   const set = (key) => (e) => {
     const value = e.target.value;
     setForm((f) => ({ ...f, [key]: value }));
@@ -182,10 +195,14 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
     if (form.nda_required === "yes" && !ndaFile)
       next.nda_file = "NDA attachment required when NDA is Yes";
     if (!form.quotation_number.trim()) next.quotation_number = "Required";
-    const hasUser = login.username.trim();
-    const hasPass = login.password.trim();
-    if (hasUser && !hasPass) next.customer_password = "Password required";
-    if (hasPass && !hasUser) next.customer_username = "Customer ID required";
+    if (!matchedCompany) {
+      const hasUser = login.username.trim();
+      const hasPass = login.password.trim();
+      if (hasUser && !hasPass) next.customer_password = "Password required";
+      if (hasPass && !hasUser) next.customer_username = "Customer ID required";
+      if (login.phone.trim() && !PHONE_RE.test(login.phone.trim()))
+        next.customer_phone = "Phone must be 10–15 digits (e.g. +919876543210)";
+    }
     if (quotationFile && systemRows.some((r) => (r.department.trim() || r.description.trim()) && !r.name.trim()))
       next.systems = "Enter a System Name for every row that has details";
     setFieldErrors(next);
@@ -252,7 +269,7 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
         );
       }
 
-      await createOrder({
+      const createdOrder = await createOrder({
         party_name: form.party_name.trim(),
         type_of_work: form.type_of_work,
         start_date: form.start_date || null,
@@ -265,25 +282,37 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
         quotation_attachment_url,
         remarks: form.remarks || null,
         created_by: user?.id || user?.userId || null,
-        mis_id: selectedMis || null,
+        account_manager_id: selectedMis || null,
+        skipNotify: true,
       });
+
       const systemsToSave = quotationFile ? systemRows.filter((r) => r.name.trim()) : [];
-      const wantsLogin = !!login.username.trim();
-      if (systemsToSave.length || wantsLogin) {
+      const wantsLogin = !matchedCompany && !!login.username.trim();
+      const hasNewPartyDetails =
+        !matchedCompany &&
+        (wantsLogin || !!login.phone.trim() || !!login.contact_person.trim() || !!selectedMis);
+      const shouldSyncParty =
+        systemsToSave.length > 0 || hasNewPartyDetails || (!!matchedCompany && !!selectedMis);
+
+      if (shouldSyncParty) {
         try {
           const res = await createSystemsForParty(
             form.party_name,
             systemsToSave,
-            wantsLogin ? {
-              username: login.username.trim(),
-              password: login.password.trim(),
-              phone: login.phone.trim(),
-              contact_person: login.contact_person.trim(),
-            } : null
+            hasNewPartyDetails
+              ? {
+                  username: login.username.trim(),
+                  password: login.password.trim(),
+                  phone: login.phone.trim(),
+                  contact_person: login.contact_person.trim(),
+                }
+              : null,
+            selectedMis || null
           );
           if (res.created) {
+            fetchCompanies().then(setCompaniesList).catch(() => {});
             alert(
-              `Customer "${form.party_name.trim()}" registered${res.saved ? ` with ${res.saved} system(s)` : ""}.\nLogin: ${res.created.username} / ${res.created.password}\nVisible in User Access.`
+              `Customer "${form.party_name.trim()}" registered${res.saved ? ` with ${res.saved} system(s)` : ""}.\nLogin: ${res.created.username} / ${res.created.password}\nVisible in Add Company & User Access.`
             );
           } else if (wantsLogin) {
             alert(`"${form.party_name.trim()}" already has a customer account, so the new login was not created.`);
@@ -292,6 +321,8 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
           alert("Order saved, but the customer account / systems could not be added: " + (e?.message || e));
         }
       }
+
+      notifyOrderReceived(createdOrder);
       setLogin({ username: "", password: "", phone: "", contact_person: "" });
       setSelectedMis("");
       setDone(true);
@@ -351,6 +382,17 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
             value={form.party_name}
             onChange={(val) => {
               setForm((f) => ({ ...f, party_name: val }));
+              const k = String(val || "").trim().toLowerCase();
+              const match = k
+                ? companiesList.find(
+                    (c) =>
+                      (c.name || "").trim().toLowerCase() === k ||
+                      (c._label || "").trim().toLowerCase() === k
+                  )
+                : null;
+              if (match?.account_manager_id) {
+                setSelectedMis(String(match.account_manager_id));
+              }
               if (fieldErrors.party_name) setFieldErrors((fe) => { const n = { ...fe }; delete n.party_name; return n; });
             }}
             placeholder="Select or type new company…"
@@ -600,64 +642,95 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
           </div>
         )}
 
-        <div className={`rounded-xl border border-slate-200 bg-slate-50/60 p-3 ${modal ? "sm:col-span-2" : ""}`}>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className={labelCls}>Customer ID {login.password.trim() && <span className="text-red-500">*</span>}</label>
-              <input
-                className={`${inputCls} ${fieldErrors.customer_username ? "border-red-300" : ""}`}
-                value={login.username}
-                onChange={(e) => setLogin((l) => ({ ...l, username: e.target.value }))}
-                placeholder="e.g. shreeram"
-                autoComplete="off"
-              />
-              {fieldErrors.customer_username && <p className="mt-1 text-xs text-red-600">{fieldErrors.customer_username}</p>}
+        {matchedCompany ? (
+          <div className={`rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 ${modal ? "sm:col-span-2" : ""}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                Existing Company Account
+              </span>
+              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                ID: {matchedCompany.username}
+              </span>
             </div>
-            <div>
-              <label className={labelCls}>Password {login.username.trim() && <span className="text-red-500">*</span>}</label>
-              <input
-                className={`${inputCls} ${fieldErrors.customer_password ? "border-red-300" : ""}`}
-                value={login.password}
-                onChange={(e) => setLogin((l) => ({ ...l, password: e.target.value }))}
-                placeholder="e.g. shreeram@123"
-                autoComplete="off"
-              />
-              {fieldErrors.customer_password && <p className="mt-1 text-xs text-red-600">{fieldErrors.customer_password}</p>}
-            </div>
-            <div>
-              <label className={labelCls}>Client Phone / WhatsApp</label>
-              <input
-                className={inputCls}
-                value={login.phone}
-                onChange={(e) => setLogin((l) => ({ ...l, phone: e.target.value }))}
-                placeholder="e.g. +919876543210"
-                inputMode="tel"
-                autoComplete="off"
-              />
-            </div>
-            <div>
-              <label className={labelCls}>Contact Person Name</label>
-              <input
-                className={inputCls}
-                value={login.contact_person}
-                onChange={(e) => setLogin((l) => ({ ...l, contact_person: e.target.value }))}
-                placeholder="e.g. Ramesh Sharma"
-                autoComplete="off"
-              />
-            </div>
+            <p className="mt-1 text-xs text-emerald-700">
+              Authentication already exists for {matchedCompany.name}.
+              {matchedCompany.contact_person ? ` Contact: ${matchedCompany.contact_person}` : ""}
+              {matchedCompany.phone ? ` (${matchedCompany.phone})` : ""}
+            </p>
           </div>
-          <p className="mt-2 text-xs text-slate-500">
-            Page access is fixed for customers (Dashboard, Assign Task, Pending Tasks). After saving, the login shows in User Access.
-          </p>
-        </div>
+        ) : (
+          <div className={`rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 ${modal ? "sm:col-span-2" : ""}`}>
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Create Authentication
+              </span>
+              {isNewParty && (
+                <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                  New Party — Creates Company Login
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className={labelCls}>Customer ID {login.password.trim() && <span className="text-red-500">*</span>}</label>
+                <input
+                  className={`${inputCls} ${fieldErrors.customer_username ? "border-red-300" : ""}`}
+                  value={login.username}
+                  onChange={(e) => setLogin((l) => ({ ...l, username: e.target.value }))}
+                  placeholder="e.g. shreeram"
+                  autoComplete="off"
+                />
+                {fieldErrors.customer_username && <p className="mt-1 text-xs text-red-600">{fieldErrors.customer_username}</p>}
+              </div>
+              <div>
+                <label className={labelCls}>Password {login.username.trim() && <span className="text-red-500">*</span>}</label>
+                <input
+                  className={`${inputCls} ${fieldErrors.customer_password ? "border-red-300" : ""}`}
+                  value={login.password}
+                  onChange={(e) => setLogin((l) => ({ ...l, password: e.target.value }))}
+                  placeholder="e.g. shreeram@123"
+                  autoComplete="off"
+                />
+                {fieldErrors.customer_password && <p className="mt-1 text-xs text-red-600">{fieldErrors.customer_password}</p>}
+              </div>
+              <div>
+                <label className={labelCls}>Client Phone / WhatsApp</label>
+                <input
+                  className={`${inputCls} ${fieldErrors.customer_phone ? "border-red-300" : ""}`}
+                  value={login.phone}
+                  onChange={(e) => setLogin((l) => ({ ...l, phone: e.target.value }))}
+                  placeholder="e.g. +919876543210"
+                  inputMode="tel"
+                  autoComplete="off"
+                />
+                {fieldErrors.customer_phone && <p className="mt-1 text-xs text-red-600">{fieldErrors.customer_phone}</p>}
+              </div>
+              <div>
+                <label className={labelCls}>Contact Person Name</label>
+                <input
+                  className={inputCls}
+                  value={login.contact_person}
+                  onChange={(e) => setLogin((l) => ({ ...l, contact_person: e.target.value }))}
+                  placeholder="e.g. Ramesh Sharma"
+                  autoComplete="off"
+                />
+              </div>
+            </div>
+            <p className="mt-2 text-xs text-slate-500">
+              Creates a company-role account in Users (Dashboard, Assign Task, Pending Tasks) with the selected Account Manager.
+            </p>
+          </div>
+        )}
 
         <div className={modal ? "" : "sm:w-1/2"}>
-          <label className={labelCls}>Add MIS</label>
+          <label className={labelCls}>
+            Add MIS <span className="text-xs font-normal text-slate-400">(Account Manager)</span>
+          </label>
           <SearchableDropdown
             options={misList.map((u) => ({ value: String(u.id), label: u.name || u.username }))}
             value={selectedMis}
             onChange={setSelectedMis}
-            placeholder="Select MIS"
+            placeholder="Select Account Manager (Employee / Admin)"
             buttonClassName={inputCls}
           />
         </div>

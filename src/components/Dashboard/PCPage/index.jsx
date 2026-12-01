@@ -23,8 +23,10 @@ import {
   extendDelegatedTask,
   fetchChecklistTasks,
   fetchWeeklyCalls,
+  fetchMISOccurrences,
 } from "../../../services/schemaApi";
 import DataTable from "../shared/DataTable";
+import { getMisTaskCycleInfo } from "../../../utils/misTaskSchedule";
 
 const HEADERS = [
   "Person",
@@ -54,6 +56,23 @@ function resolveCurrentUserId(user, userFilterData) {
         parsed?.id ||
         null;
       if (id != null && id !== "") return Number(id);
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function resolveCurrentUsername(user, userFilterData) {
+  const fromProps =
+    userFilterData?.username || user?.username || null;
+  if (fromProps) return String(fromProps);
+  try {
+    const raw =
+      sessionStorage.getItem("userSession") || localStorage.getItem("userData");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return parsed?.filterData?.username || parsed?.username || null;
     }
   } catch {
     /* ignore */
@@ -475,7 +494,7 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [sourceFilter, setSourceFilter] = useState("all"); // all | party | delegation
+  const [sourceFilter, setSourceFilter] = useState("all"); // all | party | delegation | checklist | weekly | mis
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState("");
   const [remarkDrafts, setRemarkDrafts] = useState({});
@@ -484,6 +503,7 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
   const [itemsPerPage, setItemsPerPage] = useState(50);
 
   const currentUserId = resolveCurrentUserId(user, userFilterData);
+  const currentUsername = resolveCurrentUsername(user, userFilterData);
   const role = resolveRole(userRole, user, userFilterData);
   const isRestricted = role === "employee" || role === "user";
 
@@ -627,27 +647,12 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
         console.warn("checklist_tasks load:", e?.message);
       }
 
-      // Weekly calls pending (current week only)
+      // Weekly calls pending (including overdue occurrences from earlier weeks)
       let weeklyMapped = [];
       try {
         const wkRows = await fetchWeeklyCalls();
-        const now = new Date();
-        now.setHours(0, 0, 0, 0);
-        const dow = now.getDay();
-        const diffMon = dow === 0 ? 6 : dow - 1;
-        const weekStart = new Date(now);
-        weekStart.setDate(now.getDate() - diffMon);
-        const weekEnd = new Date(weekStart);
-        weekEnd.setDate(weekStart.getDate() + 6);
         weeklyMapped = (wkRows || [])
-          .filter((t) => {
-            if (String(t.status || "").toLowerCase() === "completed") return false;
-            if (!t.occurrence_date) return true;
-            const d = new Date(t.occurrence_date + "T00:00:00");
-            if (isNaN(d)) return true;
-            d.setHours(0, 0, 0, 0);
-            return d >= weekStart && d <= weekEnd;
-          })
+          .filter((t) => String(t.status || "").toLowerCase() !== "completed")
           .map((t) => {
             const explicitTime = t.calling_time || null;
             const needsSave = !explicitTime;
@@ -664,6 +669,7 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
               _needs_time_save: needsSave && !!t.occurrence_date,
               _time_save_field: "calling_time",
               _time_save_date: t.occurrence_date,
+              _weekly_call_id: t.weekly_call_id || null,
               delay: delayDays(t.occurrence_date),
               remarks: t.customer_said || "",
               status: t.status,
@@ -673,12 +679,75 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
         console.warn("weekly_calls load:", e?.message);
       }
 
+      // MIS tasks pending (from mis_task_occurrences)
+      let misMapped = [];
+      try {
+        const misRows = await fetchMISOccurrences({
+          userId: currentUserId,
+          username: currentUsername,
+          userRole: role || "admin",
+          selectedAssignedUserId: "all",
+          skipSync: true,
+        });
+        misMapped = (misRows || [])
+          .filter((t) => !(t._cycle?.isCompleted ?? (String(t.status || "").toLowerCase() === "completed")))
+          .map((t) => {
+            const cycle = t._cycle || getMisTaskCycleInfo(t);
+            const planned = cycle.scheduledDateStr;
+            const partyName =
+              t.order?.party_name ||
+              (Array.isArray(t.managed_companies) && t.managed_companies.length > 0
+                ? t.managed_companies.join(", ")
+                : "—");
+            const personName =
+              t.assigned_user?.name ||
+              t.assigned_user?.username ||
+              (Array.isArray(t._associatedManagers) && t._associatedManagers.length > 0
+                ? t._associatedManagers
+                    .map((m) => m?.name || m?.username)
+                    .filter(Boolean)
+                    .join(", ")
+                : null) ||
+              "—";
+            const taskTitle = t.task_name || "Untitled";
+            const fullTaskName = t.description
+              ? `${taskTitle} — ${t.description}`
+              : taskTitle;
+            return {
+              id: t.id,
+              source: "mis",
+              system_name: "MIS Tasks",
+              party_name: partyName,
+              person_name: personName,
+              context_label:
+                partyName !== "—" ? `MIS · ${partyName}` : "MIS Tasks",
+              task_name: fullTaskName,
+              planned_date: planned,
+              planned_time: resolveTime(null, planned),
+              _needs_time_save: false,
+              delay: delayDays(planned),
+              remarks: t.remarks || "",
+              status: t.status,
+              assignee: t.assigned_user,
+              is_occurrence: !!t.is_occurrence,
+            };
+          });
+      } catch (e) {
+        console.warn("mis_tasks load:", e?.message);
+      }
+
       // One DB row can expand into several occurrences (a weekly call or a
       // checklist repeated across days) and they all carry the same id, so a
       // source+id key would repeat and React would reuse the wrong rows.
       const seen = new Map();
       setRows(
-        [...partyMapped, ...delMapped, ...checklistMapped, ...weeklyMapped].map(
+        [
+          ...partyMapped,
+          ...delMapped,
+          ...checklistMapped,
+          ...weeklyMapped,
+          ...misMapped,
+        ].map(
           (r) => {
             const base = `${r.source}-${r.id}-${r.planned_date || "na"}`;
             const n = (seen.get(base) || 0) + 1;
@@ -694,7 +763,7 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
     } finally {
       setLoading(false);
     }
-  }, [currentUserId, isRestricted]);
+  }, [currentUserId, currentUsername, role, isRestricted]);
 
   useEffect(() => {
     load();
@@ -719,9 +788,12 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
         const field = r._time_save_field;
         if (!table || !field) continue;
         try {
-          const taskId = r.source === "checklist" && r._checklist_task_id
-            ? r._checklist_task_id
-            : r.id;
+          const taskId =
+            r.source === "checklist" && r._checklist_task_id
+              ? r._checklist_task_id
+              : r.source === "weekly" && r._weekly_call_id
+              ? r._weekly_call_id
+              : r.id;
           let value = "18:00";
           if (r.source === "party" && r._time_save_date) {
             const d = new Date(r._time_save_date + "T18:00:00");
@@ -751,6 +823,13 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
         const { error: upErr } = await supabase
           .from("delegated_tasks")
           .update({ remarks: value })
+          .eq("id", row.id);
+        if (upErr) throw upErr;
+      } else if (row.source === "mis") {
+        const misTable = row.is_occurrence ? "mis_task_occurrences" : "mis_tasks";
+        const { error: upErr } = await supabase
+          .from(misTable)
+          .update({ remarks: value, updated_at: new Date().toISOString() })
           .eq("id", row.id);
         if (upErr) throw upErr;
       } else {
@@ -825,6 +904,8 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
       list = list.filter((r) => r.source === "checklist");
     if (sourceFilter === "weekly")
       list = list.filter((r) => r.source === "weekly");
+    if (sourceFilter === "mis")
+      list = list.filter((r) => r.source === "mis");
     return [...list].sort((a, b) => {
       const da = a.delay ?? -9999;
       const db = b.delay ?? -9999;
@@ -849,6 +930,7 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
       delegation: searchFilteredRows.filter((r) => r.source === "delegation").length,
       checklist: searchFilteredRows.filter((r) => r.source === "checklist").length,
       weekly: searchFilteredRows.filter((r) => r.source === "weekly").length,
+      mis: searchFilteredRows.filter((r) => r.source === "mis").length,
     }),
     [searchFilteredRows]
   );
@@ -870,12 +952,15 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
                     ? "bg-emerald-100 text-emerald-600"
                     : row.source === "weekly"
                       ? "bg-purple-100 text-purple-600"
-                      : "bg-sky-100 text-sky-600"
+                      : row.source === "mis"
+                        ? "bg-amber-100 text-amber-600"
+                        : "bg-sky-100 text-sky-600"
               }`}
             >
               {row.source === "delegation" ||
               row.source === "checklist" ||
-              row.source === "weekly" ? (
+              row.source === "weekly" ||
+              row.source === "mis" ? (
                 <ClipboardList className="h-3.5 w-3.5" />
               ) : (
                 <Building2 className="h-3.5 w-3.5" />
@@ -896,6 +981,13 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
               )}
               {row.source === "weekly" && (
                 <p className="text-xs font-medium text-purple-500">Weekly Call</p>
+              )}
+              {row.source === "mis" && (
+                <p className="text-xs font-medium text-amber-600">
+                  {row.party_name && row.party_name !== "—"
+                    ? `MIS · ${row.party_name}`
+                    : "MIS Task"}
+                </p>
               )}
             </div>
           </div>
@@ -968,7 +1060,17 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
               {row.task_name || "Untitled"}
             </span>
             <p className="text-xs font-medium text-gray-500 mt-0.5">
-              {row.source === "delegation" ? "Delegation" : row.source === "checklist" ? `Checklist · ${row.party_name}` : row.source === "weekly" ? `Weekly Call · ${row.party_name}` : `${row.system_name} · ${row.party_name}`}
+              {row.source === "delegation"
+                ? "Delegation"
+                : row.source === "checklist"
+                  ? `Checklist · ${row.party_name}`
+                  : row.source === "weekly"
+                    ? `Weekly Call · ${row.party_name}`
+                    : row.source === "mis"
+                      ? row.party_name && row.party_name !== "—"
+                        ? `MIS Task · ${row.party_name}`
+                        : "MIS Task"
+                      : `${row.system_name} · ${row.party_name}`}
             </p>
           </div>
           <span className="inline-flex items-center rounded-lg bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 ring-1 ring-slate-100">
@@ -1041,6 +1143,7 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
               { key: "delegation", label: "Delegation", n: counts.delegation },
               { key: "checklist", label: "Checklist", n: counts.checklist },
               { key: "weekly", label: "Weekly", n: counts.weekly },
+              { key: "mis", label: "MIS Tasks", n: counts.mis },
             ].map((f) => (
               <button
                 key={f.key}

@@ -136,8 +136,11 @@ const Layout = ({ user, userFilterData, companyData, onLogout }) => {
             /* ignore SSR / window issues */
         }
         const saved = sessionStorage.getItem("activeTab");
-        // company accounts start on their systems page
-        if (user?.type === "company") return saved && saved !== "overview" ? saved : "company-systems";
+        const role = (user?.role || user?.type || "").toLowerCase();
+        // company accounts start on the Dashboard overview page
+        if (role === "company") return saved || "overview";
+        // admin / superadmin open My Profile immediately on login
+        if (role === "admin" || role === "superadmin") return saved || "my-profile";
         return saved || "overview";
     });
 

@@ -49,6 +49,28 @@ const navOnlyTabs = [
   "user-access",
 ]
 
+const COMPANY_REQUIRED_PERMS = [
+  "dashboard",
+  "assign-task",
+  "company-systems",
+  "company-tasks",
+  "troubleshoot",
+  "ai-helper",
+  "company-profile",
+]
+
+const ADMIN_REQUIRED_PERMS = ["mis-tasks", "my-profile"]
+
+const mergeRolePermissions = (perms, role) => {
+  if (role === "company") {
+    return [...new Set([...perms, ...COMPANY_REQUIRED_PERMS])]
+  }
+  if (role === "admin" || role === "superadmin") {
+    return [...new Set([...perms, ...ADMIN_REQUIRED_PERMS])]
+  }
+  return perms
+}
+
 const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterData, companyData }) => {
   const [userPermissions, setUserPermissions] = useState([])
   const [userInfo, setUserInfo] = useState(null)
@@ -72,6 +94,12 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     // Role-specific label for the system-approvals tab
     if (tabId === "system-approvals" && (userRole || "").toLowerCase() === "company") {
       return "My System Requests"
+    }
+
+    // Role-specific label for the dashboard/overview tab — employees see their Profile Page
+    if (tabId === "overview") {
+      const role = (userRole || "").toLowerCase()
+      if (role === "user" || role === "employee") return "Profile Page"
     }
 
     // Role-specific label for the assign-task tab
@@ -112,7 +140,8 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "company-systems": "My Systems",
       "company-tasks": "My Tasks",
       "company-profile": "Company Profile",
-      "system-approvals": "New System Approval"
+      "system-approvals": "New System Approval",
+      "my-profile": "My Profile"
     }
 
     return defaultLabels[tabId] || "Unknown"
@@ -120,6 +149,11 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
 
   // All available tabs with their identifiers (labels will be dynamic)
   const getAllTabs = (userRole) => [
+    // admin / superadmin get their personal My Profile page at the very top
+    ...(((userRole || "").toLowerCase() === "admin" ||
+        (userRole || "").toLowerCase() === "superadmin")
+      ? [{ id: "my-profile", label: getTabLabel("my-profile", userRole), icon: User, key: "my-profile" }]
+      : []),
     { id: "pc-page", label: getTabLabel("pc-page", userRole), icon: LayoutList, key: "pc-page" },
     { id: "overview", label: getTabLabel("overview", userRole), icon: BarChart3, key: "dashboard" },
     { id: "assign-task", label: getTabLabel("assign-task", userRole), icon: Plus, key: "assign-task" },
@@ -179,18 +213,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       if (permObj.all === true) return ["all"]
       const keys = Object.keys(permObj).filter((k) => permObj[k] === true)
       if (keys.length > 0) {
-        if (role === "company") {
-          const companyRequired = [
-            "dashboard", "assign-task", "company-systems",
-            "company-tasks",
-            "troubleshoot", "ai-helper", "company-profile",
-          ]
-          return [...new Set([...keys, ...companyRequired])]
-        }
-        if (role === "admin" || role === "superadmin") {
-          return [...new Set([...keys, "mis-tasks"])]
-        }
-        return keys
+        return mergeRolePermissions(keys, role)
       }
     }
 
@@ -199,9 +222,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     if (pag) {
       if (pag === "all") return ["all"]
       if (Array.isArray(pag) && pag.length > 0) {
-        const arr = pag.map((p) => String(p).toLowerCase())
-        if (role === "admin" || role === "superadmin") return [...new Set([...arr, "mis-tasks"])]
-        return arr
+        return mergeRolePermissions(pag.map((p) => String(p).toLowerCase()), role)
       }
       if (typeof pag === "string") {
         try {
@@ -210,8 +231,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
             if (parsed.all === true) return ["all"]
             const keys = Object.keys(parsed).filter((k) => parsed[k] === true)
             if (keys.length > 0) {
-              if (role === "admin" || role === "superadmin") return [...new Set([...keys, "mis-tasks"])]
-              return keys
+              return mergeRolePermissions(keys, role)
             }
           }
         } catch {
@@ -219,8 +239,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
         }
         const split = pag.split(",").map((p) => p.trim().toLowerCase()).filter(Boolean)
         if (split.length > 0) {
-          if (role === "admin" || role === "superadmin") return [...new Set([...split, "mis-tasks"])]
-          return split
+          return mergeRolePermissions(split, role)
         }
       }
     }
@@ -236,26 +255,11 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       employee: [
         "dashboard", "assign-task", "pending-tasks", "completed-tasks", "troubleshoot", "checklist-pending", "tester", "ai-helper", "meeting",
       ],
-      company: [
-        "dashboard", "assign-task", "company-systems",
-        "company-tasks",
-        "troubleshoot", "ai-helper", "company-profile",
-      ],
+      company: COMPANY_REQUIRED_PERMS,
     }
     const base = defaults[role] || ["dashboard"]
-    // Always merge company required pages even if DB has partial permissions
-    if (role === "company") {
-      const companyRequired = [
-        "dashboard", "assign-task", "company-systems",
-        "company-tasks",
-        "troubleshoot", "ai-helper", "company-profile",
-      ]
-      return [...new Set([...base, ...companyRequired])]
-    }
-    if (role === "admin" || role === "superadmin") {
-      return [...new Set([...base, "mis-tasks"])]
-    }
-    return base
+    // Always merge role-required pages even if DB has partial permissions
+    return mergeRolePermissions(base, role)
   }
 
   useEffect(() => {
@@ -319,12 +323,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
             } else {
               const keys = Object.keys(perm).filter((k) => perm[k] === true)
               const base = keys.length > 0 ? keys : ["dashboard"]
-              const companyRequired = [
-                "dashboard", "assign-task", "company-systems",
-                "company-tasks",
-                "troubleshoot", "ai-helper", "company-profile",
-              ]
-              newPerms = dbRole === "company" ? [...new Set([...base, ...companyRequired])] : base
+              newPerms = mergeRolePermissions(base, dbRole)
             }
             setUserPermissions(newPerms)
             try {
@@ -352,18 +351,12 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
         const perm = parsePermission(e.detail.permission)
         if (perm) {
           const sessRole = (e.detail.role || e.detail.type || userInfo?.role || userInfo?.type || "").toLowerCase()
-          const companyRequired = [
-            "dashboard", "assign-task", "company-systems",
-            "company-tasks",
-            "troubleshoot", "ai-helper", "company-profile",
-          ]
-          if (perm.all === true) {
+          if (sessRole === "superadmin" || perm.all === true) {
             setUserPermissions(["all"])
           } else {
             const keys = Object.keys(perm).filter((k) => perm[k] === true)
             const base = keys.length > 0 ? keys : ["dashboard"]
-            const merged = sessRole === "company" ? [...new Set([...base, ...companyRequired])] : base
-            setUserPermissions(merged)
+            setUserPermissions(mergeRolePermissions(base, sessRole))
           }
         }
       }
@@ -405,6 +398,11 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     const visible = allTabs.filter((tab) => {
       // 1. Dashboard is always visible to everyone
       if (tab.id === "overview" || tab.key === "dashboard") return true
+
+      // 1b. Personal My Profile is always visible to admin / superadmin
+      if (tab.id === "my-profile" && (role === "admin" || role === "superadmin")) {
+        return true
+      }
 
       // 2. Company accounts check
       if (role === "company") {
@@ -845,7 +843,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
               </div>
             )
 
-            // Order: pc-page, overview, Tasks group, Checklist & Delegation group, Order group, rest, meeting
+            // Order: my-profile, pc-page, overview, Tasks group, Checklist & Delegation group, Order group, rest, meeting
             const ordered = []
             const used = new Set()
             const pushTab = (id) => {
@@ -855,6 +853,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
                 used.add(id)
               }
             }
+            pushTab("my-profile")
             pushTab("pc-page")
             pushTab("overview")
             if (showTasksGroup) ordered.push(renderTasksGroup())

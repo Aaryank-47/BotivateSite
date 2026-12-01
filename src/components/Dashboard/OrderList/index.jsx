@@ -10,7 +10,7 @@ import DataTable from "../shared/DataTable";
 const HEADERS = [
   "Serial",
   "Party name",
-  "MIS",
+  "Account Manager",
   "Type of work",
   "Start",
   "End",
@@ -127,7 +127,7 @@ export default function OrderList({ user, userRole, setActiveTab, setSelectedCom
       [
         r.serial_number,
         r.party_name,
-        r.mis?.name || r.staff?.name,
+        r.account_manager?.name || r.account_manager?.username || r.mis?.name,
         r.type_of_work,
         r.payment_type,
         r.quotation_number,
@@ -163,7 +163,7 @@ export default function OrderList({ user, userRole, setActiveTab, setSelectedCom
         {r.party_name || "—"}
       </td>
       <td className="px-3 py-3 text-center text-slate-600 whitespace-nowrap align-middle">
-        {r.mis?.name || r.mis?.username || r.staff?.name || r.staff?.username || "—"}
+        {r.account_manager?.name || r.account_manager?.username || r.mis?.name || r.mis?.username || "—"}
       </td>
       <td className="px-3 py-3 text-center text-slate-600 whitespace-nowrap align-middle">
         {r.type_of_work || "—"}
@@ -241,8 +241,8 @@ export default function OrderList({ user, userRole, setActiveTab, setSelectedCom
           <span className="font-semibold text-gray-900">{formatDate(r.start_date)}</span>
         </div>
         <div>
-          <span className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1">MIS</span>
-          <span className="font-semibold text-gray-900">{r.mis?.name || r.mis?.username || r.staff?.name || r.staff?.username || "—"}</span>
+          <span className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1">Account Manager</span>
+          <span className="font-semibold text-gray-900">{r.account_manager?.name || r.account_manager?.username || r.mis?.name || r.mis?.username || "—"}</span>
         </div>
         <div>
           <span className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1">Payment</span>

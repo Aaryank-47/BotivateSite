@@ -23,7 +23,13 @@ import {
   deleteMISTask,
   fetchUsers,
   fetchOrders,
+  fetchCompanies,
 } from "../../../services/schemaApi";
+import {
+  getMisTaskCycleInfo,
+  firstOccurrenceOnOrAfter,
+  toDateStr,
+} from "../../../utils/misTaskSchedule";
 
 const DAY_OPTIONS = [
   "Monday",
@@ -142,6 +148,7 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
   const [search, setSearch] = useState("");
   const [dayFilter, setDayFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
+  const [dueFilter, setDueFilter] = useState("All");
   const [selectedAssignedUserId, setSelectedAssignedUserId] = useState("all");
 
   // Server-side pagination
@@ -152,6 +159,7 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
   // Options & Meta
   const [allUsers, setAllUsers] = useState([]);
   const [allOrders, setAllOrders] = useState([]);
+  const [allCompanies, setAllCompanies] = useState([]);
 
   // Create Form State
   const [showCreate, setShowCreate] = useState(false);
@@ -193,11 +201,16 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
     let alive = true;
     (async () => {
       try {
-        const [uList, oList] = await Promise.all([fetchUsers(), fetchOrders()]);
+        const [uList, oList, cList] = await Promise.all([
+          fetchUsers(),
+          fetchOrders(),
+          fetchCompanies().catch(() => []),
+        ]);
         if (!alive) return;
         const internal = (uList || []).filter((u) => u.role !== "company");
         setAllUsers(internal);
         setAllOrders(oList || []);
+        setAllCompanies(cList || []);
       } catch (err) {
         console.warn("Could not fetch users or orders for MIS Tasks:", err);
       }
@@ -333,6 +346,9 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
         day_name: editForm.day_name,
         status: editForm.status,
       };
+      if (editForm.day_name !== editingTask.day_name) {
+        patch.start_date = toDateStr(firstOccurrenceOnOrAfter(new Date(), editForm.day_name));
+      }
       const ids = editingTask._groupIds?.length
         ? editingTask._groupIds
         : [editingTask.id];
@@ -390,7 +406,10 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
   // listing every underlying mis_tasks.id, so edit and delete apply to the
   // whole group (admin sees one logical task even when it's assigned to many).
   const filteredTasks = useMemo(() => {
-    let result = tasks;
+    let result = tasks.map((t) => ({
+      ...t,
+      _cycle: t._cycle || getMisTaskCycleInfo(t),
+    }));
 
     if (search.trim()) {
       const q = search.trim().toLowerCase();
@@ -399,8 +418,21 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
         const partyName = t.order?.party_name || "";
         const taskName = t.task_name || "";
         const desc = t.description || "";
-        const assignedName = t.assigned_user?.name || t.assigned_user?.username || "";
-        return [orderSerial, partyName, taskName, desc, assignedName]
+        const timelinessLabel = t._cycle?.timeliness?.label || "";
+        const formattedDate = t._cycle?.formattedDate || "";
+        const assignedName = [
+          t.assigned_user?.name || t.assigned_user?.username || "",
+          ...(t._associatedManagers || []).map((m) => m?.name || m?.username || ""),
+        ].join(" ");
+        return [
+          orderSerial,
+          partyName,
+          taskName,
+          desc,
+          assignedName,
+          timelinessLabel,
+          formattedDate,
+        ]
           .join(" ")
           .toLowerCase()
           .includes(q);
@@ -415,8 +447,12 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
 
     if (statusFilter !== "All") {
       result = result.filter(
-        (t) => (t.status || "").toLowerCase() === statusFilter.toLowerCase()
+        (t) => (t._cycle?.status || t.status || "").toLowerCase() === statusFilter.toLowerCase()
       );
+    }
+
+    if (dueFilter !== "All") {
+      result = result.filter((t) => t._cycle?.timeliness?.code === dueFilter);
     }
 
     const groups = new Map();
@@ -426,26 +462,69 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
         (t.day_name || "").trim().toLowerCase(),
         (t.description || "").trim().toLowerCase(),
       ].join("|");
+      const namesToAdd = [];
+      const primaryName =
+        t.assigned_user?.name ||
+        t.assigned_user?.username ||
+        (t.assigned_user_id ? `User #${t.assigned_user_id}` : null);
+      if (primaryName) namesToAdd.push(primaryName);
+      if (Array.isArray(t._associatedManagers)) {
+        for (const m of t._associatedManagers) {
+          const mn = m?.name || m?.username;
+          if (mn) namesToAdd.push(mn);
+        }
+      }
       const bucket = groups.get(key);
       if (bucket) {
         bucket._groupIds.push(t.id);
+        namesToAdd.forEach((n) => bucket._assignedNames.add(n));
+        if (!t._cycle.isCompleted) bucket._pendingCopies += 1;
+        if (t._cycle.timeliness.isOverdue) bucket._overdueCopies += 1;
+        bucket._totalCopies += 1;
+        // Prefer pending / older due date as representative for the group
+        const curDate = bucket._cycle?.scheduledDate?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        const nextDate = t._cycle?.scheduledDate?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        if (
+          (bucket._cycle.isCompleted && !t._cycle.isCompleted) ||
+          (bucket._cycle.isCompleted === t._cycle.isCompleted && nextDate < curDate)
+        ) {
+          bucket._cycle = t._cycle;
+          bucket.status = t._cycle.status;
+          bucket.due_date = t.due_date;
+        }
       } else {
-        groups.set(key, { ...t, _groupIds: [t.id] });
+        groups.set(key, {
+          ...t,
+          _groupIds: [t.id],
+          _assignedNames: new Set(namesToAdd),
+          _pendingCopies: t._cycle.isCompleted ? 0 : 1,
+          _overdueCopies: t._cycle.timeliness.isOverdue ? 1 : 0,
+          _totalCopies: 1,
+        });
       }
     }
-    return Array.from(groups.values());
-  }, [tasks, search, dayFilter, statusFilter]);
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a._cycle.isCompleted !== b._cycle.isCompleted) {
+        return a._cycle.isCompleted ? 1 : -1;
+      }
+      const da = a._cycle.scheduledDate ? a._cycle.scheduledDate.getTime() : Number.MAX_SAFE_INTEGER;
+      const db = b._cycle.scheduledDate ? b._cycle.scheduledDate.getTime() : Number.MAX_SAFE_INTEGER;
+      return da - db;
+    });
+  }, [tasks, search, dayFilter, statusFilter, dueFilter]);
 
-  // Count of MIS-assigned orders — shown in the create banner so the user knows
-  // exactly how many assignees will receive this task.
+  // Count of MIS-assigned Account Managers (companies + orders)
   const assignedMisCount = useMemo(() => {
     const ids = new Set();
+    (allCompanies || []).forEach((c) => {
+      if (c.account_manager_id) ids.add(String(c.account_manager_id));
+    });
     (allOrders || []).forEach((o) => {
-      const id = o.mis_id || o.staff_id;
+      const id = o.account_manager_id || o.mis_id || o.staff_id;
       if (id) ids.add(String(id));
     });
     return ids.size;
-  }, [allOrders]);
+  }, [allCompanies, allOrders]);
 
   return (
     <div className="w-full pb-14 px-3 sm:px-6 max-w-7xl mx-auto space-y-6">
@@ -728,6 +807,18 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
             ))}
           </select>
 
+          {/* Due Status Filter */}
+          <select
+            value={dueFilter}
+            onChange={(e) => setDueFilter(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400"
+          >
+            <option value="All">All Due Status</option>
+            <option value="overdue">Overdue</option>
+            <option value="due_today">Due Today</option>
+            <option value="on_time">On Time</option>
+          </select>
+
           <span className="text-xs text-slate-400 ml-1 shrink-0">
             {filteredTasks.length} task{filteredTasks.length === 1 ? "" : "s"}
           </span>
@@ -768,13 +859,15 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
                 <tr>
                   <th className="w-12 px-4 py-3 text-center">#</th>
                   <th className="px-4 py-3">Task & Description</th>
-                  <th className="px-4 py-3 text-center">Day of Week</th>
-                  <th className="px-4 py-3 text-center">Status</th>
+                  <th className="px-4 py-3 text-center">Date</th>
+                  <th className="px-4 py-3 text-center">Due Status</th>
                   <th className="px-4 py-3 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredTasks.map((t, index) => {
+                  const cycle = t._cycle || getMisTaskCycleInfo(t);
+                  const tl = cycle.timeliness;
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/60 transition group">
                       <td className="px-4 py-3 text-center font-mono text-xs font-semibold text-slate-400">
@@ -796,29 +889,25 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
                         )}
                       </td>
 
-                      {/* Day Name Badge */}
-                      <td className="px-4 py-3 text-center">
+                      {/* Date Badge (scheduled week date for this task) */}
+                      <td className="px-4 py-3 text-center whitespace-nowrap">
                         <span
+                          title={t.day_name || ""}
                           className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${getDayColor(
                             t.day_name
                           )}`}
                         >
-                          {t.day_name || "Monday"}
+                          {cycle.formattedDate}
                         </span>
                       </td>
 
-                      {/* Status Badge — click to cycle */}
-                      <td className="px-4 py-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleStatus(t)}
-                          title="Click to change status"
-                          className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-semibold ring-1 ring-inset cursor-pointer hover:opacity-80 transition ${getStatusBadge(
-                            t.status
-                          )}`}
+                      {/* Due Status (Overdue / Due Today / On Time) */}
+                      <td className="px-4 py-3 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${tl.badgeClass}`}
                         >
-                          {t.status || "Pending"}
-                        </button>
+                          {cycle.isCompleted ? `Completed · ${tl.label}` : tl.label}
+                        </span>
                       </td>
 
                       {/* Actions */}

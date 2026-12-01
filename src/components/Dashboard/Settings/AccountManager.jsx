@@ -20,6 +20,7 @@ import {
   fetchDepartments,
   createDepartment,
   deleteDepartment,
+  fetchOrders,
 } from "../../../services/schemaApi";
 
 // ---- default sidebar access per role --------------------------------------
@@ -339,6 +340,7 @@ const permKeys = (p) => (p && typeof p === "object" ? Object.keys(p).filter((k) 
 const blankForm = (kind) => ({
   name: "", username: "", password: "", role: kind === "company" ? "company" : "employee",
   is_active: true, phone: "", email: "", department: "", department_id: null, contact_person: "",
+  account_manager_id: "",
   address: "", city: "", state: "", gst_number: "", website: "", industry: "",
 });
 
@@ -348,11 +350,12 @@ const fromRow = (u) => ({
   department: u.dept?.name || u.department || "",
   department_id: u.department_id || null,
   contact_person: u.contact_person || "",
+  account_manager_id: u.account_manager_id ? String(u.account_manager_id) : "",
   address: u.address || "", city: u.city || "", state: u.state || "",
   gst_number: u.gst_number || "", website: u.website || "", industry: u.industry || "",
 });
 
-function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSaved, departments = [], onDeptAdded }) {
+function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSaved, departments = [], onDeptAdded, accountManagers = [] }) {
   const isCompany = kind === "company";
   const [form, setForm] = useState(initial);
   const [keys, setKeys] = useState(initial.__keys);
@@ -658,6 +661,20 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
 
               {isCompany && (
                 <>
+                  <Field label="Account Manager" hint="Employee or Admin associated with this company (receives its MIS tasks).">
+                    <select
+                      className={inputCls}
+                      value={form.account_manager_id || ""}
+                      onChange={(e) => set("account_manager_id", e.target.value)}
+                    >
+                      <option value="">— Unassigned —</option>
+                      {accountManagers.map((m) => (
+                        <option key={m.id} value={String(m.id)}>
+                          {m.name || m.username} ({m.role})
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <Field label="Contact Person">
                       <input className={inputCls} value={form.contact_person}
@@ -879,6 +896,9 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
   const [deptFilter, setDeptFilter] = useState("all");
   const [modal, setModal] = useState(null); // { mode, row }
   const [departments, setDepartments] = useState([]);
+  const [ordersByCompany, setOrdersByCompany] = useState(new Map());
+  const [accountManagers, setAccountManagers] = useState([]);
+  const [managerNameById, setManagerNameById] = useState(new Map());
 
   // Dept filter dropdown state
   const [deptDropOpen, setDeptDropOpen] = useState(false);
@@ -898,12 +918,39 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
     setLoading(true);
     setError("");
     try {
-      const [accountRows, deptRows] = await Promise.all([
+      const [accountRows, deptRows, orderRows] = await Promise.all([
         fetchAccounts(roles),
         fetchDepartments({ includeInactive: false }).catch(() => []),
+        isCompany ? fetchOrders().catch(() => []) : Promise.resolve([]),
       ]);
       setRows(accountRows);
       setDepartments(deptRows);
+
+      if (isCompany) {
+        const userMap = new Map(
+          accountRows.map((u) => [Number(u.id), u.name || u.username])
+        );
+        try {
+          const internal = await fetchAccounts(["employee", "admin", "hod"]).catch(() => []);
+          internal.forEach((u) => userMap.set(Number(u.id), u.name || u.username));
+          setAccountManagers(
+            internal.filter((u) => u.is_active !== false && ["employee", "admin"].includes((u.role || "").toLowerCase()))
+          );
+        } catch {}
+        setManagerNameById(userMap);
+
+        const byCompany = new Map();
+        (orderRows || []).forEach((o) => {
+          const key = String(o.party_name || "").trim().toLowerCase();
+          if (!key) return;
+          const uid = Number(o.account_manager_id || o.mis_id || o.staff_id);
+          const name = o.account_manager?.name || o.account_manager?.username || o.mis?.name || o.mis?.username || (uid ? userMap.get(uid) : null);
+          if (!name) return;
+          if (!byCompany.has(key)) byCompany.set(key, new Set());
+          byCompany.get(key).add(name);
+        });
+        setOrdersByCompany(byCompany);
+      }
     } catch (e) {
       setError(e.message || "Failed to load.");
     } finally {
@@ -1229,7 +1276,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
       {(() => {
         const isLoading = loading && rows.length === 0;
         const isEmpty = !isLoading && filtered.length === 0;
-        const companyCols = ["#", "Company", "Contact Person", "Phone / WhatsApp", "Email", "City", "State", "Industry", "GST No.", "Website", "Username", "Password", "Status", ""];
+        const companyCols = ["#", "Company", "Account Manager", "Contact Person", "Phone / WhatsApp", "Email", "City", "State", "Industry", "GST No.", "Website", "Username", "Password", "Status", ""];
         const cols = isCompany ? companyCols : userCols;
 
         return (
@@ -1272,6 +1319,30 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
 
                         {isCompany ? (
                           <>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              {(() => {
+                                const directMgr = u.account_manager_id
+                                  ? managerNameById.get(Number(u.account_manager_id)) || `User #${u.account_manager_id}`
+                                  : null;
+                                const key = String(u.company_name || u.name || "").trim().toLowerCase();
+                                const names = directMgr
+                                  ? [directMgr]
+                                  : Array.from(ordersByCompany.get(key) || []);
+                                if (names.length === 0) return <span className="text-gray-300">—</span>;
+                                return (
+                                  <div className="flex flex-wrap gap-1 max-w-[220px]">
+                                    {names.map((n) => (
+                                      <span
+                                        key={n}
+                                        className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-100"
+                                      >
+                                        {n}
+                                      </span>
+                                    ))}
+                                  </div>
+                                );
+                              })()}
+                            </td>
                             <td className="px-4 py-3 whitespace-nowrap">
                               {u.contact_person
                                 ? <span className="text-sm font-medium text-gray-800">{u.contact_person}</span>
@@ -1371,6 +1442,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
           onSaved={onSaved}
           departments={departments}
           onDeptAdded={(saved) => setDepartments((prev) => [...prev, saved].sort((a, b) => a.name.localeCompare(b.name)))}
+          accountManagers={accountManagers}
         />
       )}
     </div>

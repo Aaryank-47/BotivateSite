@@ -7,6 +7,11 @@ import supabase from "../supabaseClient";
 import { requestCountsRefresh } from "../utils/sidebarCounts";
 import { safeToISO } from "../utils/dateFormatters";
 import {
+  getMisTaskCycleInfo,
+  firstOccurrenceOnOrAfter,
+  toDateStr,
+} from "../utils/misTaskSchedule";
+import {
   notifyOrderReceived,
   notifyDelegation,
   notifyChecklistAssigned,
@@ -29,17 +34,28 @@ try {
   /* ignore */
 }
 
+export { notifyOrderReceived } from "./whatsappEvents";
+
 // ---------------------------------------------------------------------------
 // Companies = users with role = 'company' (no separate companies table)
 // ---------------------------------------------------------------------------
 export const fetchCompanies = async () => {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from("users")
-    .select("id, name, company_name, username, password")
+    .select("id, name, company_name, username, password, phone, contact_person, account_manager_id")
     .eq("role", "company")
     .eq("is_active", true)
     .order("name", { ascending: true });
-  if (error) throw error;
+  if (error) {
+    const fb = await supabase
+      .from("users")
+      .select("id, name, company_name, username, password, phone, contact_person")
+      .eq("role", "company")
+      .eq("is_active", true)
+      .order("name", { ascending: true });
+    if (fb.error) throw fb.error;
+    data = fb.data;
+  }
   // Deduplicate by company_name: prefer the MAIN (non-Temp@2026) entry per unique name.
   // This prevents duplicate entries in dropdowns when multiple accounts share the same company.
   const seen = new Map(); // normalized name → chosen row
@@ -59,6 +75,9 @@ export const fetchCompanies = async () => {
       id: u.id,
       name: u._label,
       username: u.username,
+      phone: u.phone || null,
+      contact_person: u.contact_person || null,
+      account_manager_id: u.account_manager_id || null,
     }));
 };
 
@@ -298,22 +317,31 @@ export const fetchTasksWithSubtasks = async (select, applyFilters = (q) => q) =>
 };
 
 /**
+ * Pages through a Supabase/PostgREST query in chunks of `pageSize` (PostgREST caps a single
+ * response at 1000 rows). `buildQuery()` must return a fresh query with deterministic `.order()`.
+ */
+const pageAllRows = async (buildQuery, pageSize = 1000) => {
+  const rows = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+  }
+  return { data: rows, error: null };
+};
+
+/**
  * Same as fetchTasksWithSubtasks but pages through every row (PostgREST caps one response at
  * 1000 rows, so a plain query silently drops the rest). `applyFilters` must not set limit/range.
  */
 export const fetchAllTasksWithSubtasks = async (select, applyFilters = (q) => q) => {
-  const PAGE = 1000;
   const pageAll = async (table, sel) => {
-    const rows = [];
-    for (let from = 0; ; from += PAGE) {
-      const { data, error } = await applyFilters(supabase.from(table).select(sel))
-        .order("id", { ascending: true })
-        .range(from, from + PAGE - 1);
-      if (error) throw error;
-      rows.push(...(data || []));
-      if (!data || data.length < PAGE) break;
-    }
-    return rows;
+    const { data, error } = await pageAllRows(() =>
+      applyFilters(supabase.from(table).select(sel)).order("id", { ascending: true })
+    );
+    if (error) throw error;
+    return data || [];
   };
   const [main, subs] = await Promise.all([
     pageAll("user_tasks", select),
@@ -773,7 +801,7 @@ export const setUserActive = async (id, isActive) => {
 // Needs migration_user_company_details.sql (phone, email, department, company info columns).
 // ---------------------------------------------------------------------------
 const ACCOUNT_TEXT_FIELDS = [
-  "phone", "email", "department", "contact_person", "contact_phone",
+  "phone", "email", "department", "contact_person",
   "address", "city", "state", "gst_number", "website", "industry",
 ];
 
@@ -789,6 +817,9 @@ const accountRow = (p) => {
   if (p.is_active !== undefined) row.is_active = !!p.is_active;
   // department_id FK (preferred) + department text (backward compat)
   if (p.department_id !== undefined) row.department_id = p.department_id ? Number(p.department_id) : null;
+  if (p.account_manager_id !== undefined) {
+    row.account_manager_id = p.account_manager_id ? Number(p.account_manager_id) : null;
+  }
   ACCOUNT_TEXT_FIELDS.forEach((f) => {
     if (p[f] !== undefined) row[f] = String(p[f] ?? "").trim() || null;
   });
@@ -812,6 +843,7 @@ export const fetchAccounts = async (roles) => {
 
 export const createAccount = async (payload) => {
   const row = accountRow(payload);
+  if (row.account_manager_id === null) delete row.account_manager_id;
   if (!row.username) throw new Error("Username is required.");
   if (!row.password) throw new Error("Password is required.");
   if (!row.name) throw new Error("Name is required.");
@@ -822,12 +854,19 @@ export const createAccount = async (payload) => {
 
 export const updateAccount = async (id, payload) => {
   if (!id) throw new Error("User id is required.");
-  const { data, error } = await supabase
+  const row = accountRow(payload);
+  let { data, error } = await supabase
     .from("users")
-    .update(accountRow(payload))
+    .update(row)
     .eq("id", id)
     .select("*")
     .single();
+  if (error && row.account_manager_id === null && /account_manager_id/i.test(error.message || "")) {
+    delete row.account_manager_id;
+    const fb = await supabase.from("users").update(row).eq("id", id).select("*").single();
+    if (fb.error) throw fb.error;
+    return fb.data;
+  }
   if (error) throw error;
   return data;
 };
@@ -959,6 +998,26 @@ export const extendOpenTasksForHoliday = async (holidayRow, allHolidayRows = nul
       .eq("id", task.id);
     if (!upErr) updated++;
   }
+
+  // Also shift open occurrences (MIS, Checklist, Weekly Calls) off this holiday
+  try {
+    const { data: occRes, error: occErr } = await supabase.rpc(
+      "extend_occurrences_for_holiday",
+      {
+        p_holiday_date: String(holidayRow.holiday_date).slice(0, 10),
+        p_is_recurring: !!holidayRow.is_recurring,
+      }
+    );
+    if (!occErr && occRes && typeof occRes === "object") {
+      updated +=
+        Number(occRes.mis || 0) +
+        Number(occRes.checklist || 0) +
+        Number(occRes.weekly_calls || 0);
+    }
+  } catch (e) {
+    console.warn("Occurrence holiday extension skipped:", e?.message || e);
+  }
+
   return updated;
 };
 
@@ -995,22 +1054,26 @@ function daysBetween(fromDate, toDate) {
 }
 
 export const fetchDelegatedTasks = async () => {
-  let { data, error } = await supabase
-    .from("delegated_tasks")
-    .select(
-      `
+  let { data, error } = await pageAllRows(() =>
+    supabase
+      .from("delegated_tasks")
+      .select(
+        `
       *,
       assignee:users!delegated_tasks_assigned_to_fkey ( id, name, username ),
       assigner:users!delegated_tasks_assigned_by_fkey ( id, name, username )
     `
-    )
-    .order("created_at", { ascending: false });
+      )
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+  );
 
   if (error) {
-    const fallback = await supabase
-      .from("delegated_tasks")
-      .select(
-        `
+    const fallback = await pageAllRows(() =>
+      supabase
+        .from("delegated_tasks")
+        .select(
+          `
         id,
         serial_number,
         task_details,
@@ -1028,8 +1091,10 @@ export const fetchDelegatedTasks = async () => {
         assignee:users!delegated_tasks_assigned_to_fkey ( id, name, username ),
         assigner:users!delegated_tasks_assigned_by_fkey ( id, name, username )
       `
-      )
-      .order("created_at", { ascending: false });
+        )
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+    );
     if (fallback.error) throw fallback.error;
     data = fallback.data;
   }
@@ -1189,6 +1254,32 @@ export const extendDelegatedTask = async (
   return data;
 };
 
+// ─── Occurrence Sync Helper (Checklist / Weekly Calls / MIS Tasks) ──────────
+
+let _lastOccurrenceSyncAt = 0;
+let _inflightOccurrenceSync = null;
+
+export const syncTaskOccurrences = async (force = false) => {
+  const now = Date.now();
+  if (!force && now - _lastOccurrenceSyncAt < 60_000) return;
+  if (_inflightOccurrenceSync) return _inflightOccurrenceSync;
+
+  _inflightOccurrenceSync = (async () => {
+    try {
+      const { error } = await supabase.rpc("sync_all_task_occurrences", {
+        p_backfill_from: null,
+      });
+      if (!error) _lastOccurrenceSyncAt = Date.now();
+    } catch (e) {
+      console.warn("sync_all_task_occurrences skipped:", e?.message || e);
+    } finally {
+      _inflightOccurrenceSync = null;
+    }
+  })();
+
+  return _inflightOccurrenceSync;
+};
+
 // ─── Checklist Tasks ─────────────────────────────────────────────────────────
 
 export const createChecklistTask = async (payload) => {
@@ -1249,16 +1340,95 @@ export const createChecklistTask = async (payload) => {
       .single();
 
     if (fallbackRes.error) throw fallbackRes.error;
+    await syncTaskOccurrences(true);
     notifyChecklistAssigned({ ...payload, ...fallbackRes.data });
     return fallbackRes.data;
   }
 
   if (error) throw error;
+  await syncTaskOccurrences(true);
   notifyChecklistAssigned({ ...payload, ...data });
   return data;
 };
 
-export const fetchChecklistTasks = async () => {
+export const fetchChecklistTasks = async ({ includeInactiveCompleted = false } = {}) => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+  // Primary path: materialized checklist_occurrences (preserves all missed & completed dates)
+  try {
+    await syncTaskOccurrences();
+    const { data: occRows, error: occErr } = await pageAllRows(() =>
+      supabase
+        .from("checklist_occurrences")
+        .select(
+          `
+        *,
+        checklist:checklist_tasks!checklist_task_id(*)
+      `
+        )
+        .order("due_date", { ascending: true })
+        .order("id", { ascending: true })
+    );
+
+    if (!occErr && Array.isArray(occRows)) {
+      const userIds = [
+        ...new Set(
+          occRows
+            .map((o) => o.assigned_to ?? o.checklist?.assigned_to)
+            .filter(Boolean)
+        ),
+      ];
+      let userMap = new Map();
+      if (userIds.length > 0) {
+        const { data: usersData } = await supabase
+          .from("users")
+          .select("id, name, username")
+          .in("id", userIds);
+        userMap = new Map((usersData || []).map((u) => [Number(u.id), u]));
+      }
+
+      return occRows
+        .filter((o) => {
+          if (o.checklist && o.checklist.is_active !== false) return true;
+          return (
+            includeInactiveCompleted &&
+            String(o.status || "").toLowerCase() === "completed"
+          );
+        })
+        .map((o) => {
+          const tpl = o.checklist || {};
+          const assignedTo = o.assigned_to ?? tpl.assigned_to ?? null;
+          const u = assignedTo != null ? userMap.get(Number(assignedTo)) : null;
+          const dueStr = o.due_date ? String(o.due_date).slice(0, 10) : null;
+          return {
+            ...tpl,
+            id: o.id,
+            occurrence_id: o.id,
+            checklist_task_id: o.checklist_task_id,
+            assigned_to: assignedTo,
+            doer_name: u?.name || u?.username || tpl.name,
+            status: o.status || "Pending",
+            remarks: o.remarks,
+            proof_url: o.proof_url,
+            scheduled_for_date: o.scheduled_for_date,
+            due_date: dueStr,
+            occurrence_date: dueStr,
+            is_today: dueStr === todayStr,
+            is_occurrence: true,
+            actual_date: o.completed_at,
+            completed_at: o.completed_at,
+            updated_at: o.updated_at,
+            created_at: o.created_at,
+          };
+        });
+    }
+  } catch (occLoadErr) {
+    console.warn("checklist_occurrences fallback:", occLoadErr?.message);
+  }
+
+  // Fallback for local/legacy mode
   let list = [];
   try {
     const { data, error } = await supabase.rpc("get_checklist_scheduled");
@@ -1274,13 +1444,8 @@ export const fetchChecklistTasks = async () => {
     list = tblData || [];
   }
 
-  // Filter to strictly CURRENT DATE (today) and NEXT DATE (tomorrow) — previous dates are excluded
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, "0");
-  const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const tomorrowStr = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}`;
-
   const DAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
   const todayDayName = DAY_NAMES[now.getDay()];
   const tomorrowDayName = DAY_NAMES[tomorrow.getDay()];
@@ -1301,7 +1466,6 @@ export const fetchChecklistTasks = async () => {
       return;
     }
 
-    // Direct table fallback if no occurrence_date
     const days = Array.isArray(r.days) ? r.days.map((x) => String(x).trim().toLowerCase()) : [];
     if (days.includes(todayDayName)) {
       result.push({
@@ -1326,11 +1490,33 @@ export const fetchChecklistTasks = async () => {
   return result;
 };
 
-export const updateChecklistTask = async (id, { status, remarks }) => {
-  const patch = {
-    status: status || "Pending",
+export const updateChecklistTask = async (id, { status, remarks, proof_url } = {}) => {
+  const nextStatus = status || "Pending";
+  const nowIso = new Date().toISOString();
+  const occPatch = {
+    status: nextStatus,
     remarks: remarks ? String(remarks).trim() : null,
-    updated_at: new Date().toISOString(),
+    completed_at: nextStatus.toLowerCase() === "completed" ? nowIso : null,
+    updated_at: nowIso,
+    ...(proof_url !== undefined ? { proof_url } : {}),
+  };
+
+  const { data: occData, error: occErr } = await supabase
+    .from("checklist_occurrences")
+    .update(occPatch)
+    .eq("id", id)
+    .select()
+    .maybeSingle();
+
+  if (!occErr && occData) {
+    return occData;
+  }
+
+  // Fallback for legacy/local mode
+  const patch = {
+    status: nextStatus,
+    remarks: remarks ? String(remarks).trim() : null,
+    updated_at: nowIso,
   };
   const { data, error } = await supabase
     .from("checklist_tasks")
@@ -1386,15 +1572,77 @@ export const createWeeklyCall = async (payload) => {
       .select()
       .single();
     if (fallbackRes.error) throw fallbackRes.error;
+    await syncTaskOccurrences(true);
     return fallbackRes.data;
   }
 
   if (error) throw error;
+  await syncTaskOccurrences(true);
   return data;
 };
 
-export const fetchWeeklyCalls = async () => {
-  // Try the RPC first; if it doesn't exist or fails, fallback to direct query
+export const fetchWeeklyCalls = async ({ includeInactiveCompleted = false } = {}) => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+  // Primary path: materialized weekly_call_occurrences (preserves past missed & completed weeks)
+  try {
+    await syncTaskOccurrences();
+    const { data: occRows, error: occErr } = await pageAllRows(() =>
+      supabase
+        .from("weekly_call_occurrences")
+        .select(
+          `
+        *,
+        weekly_call:weekly_calls!weekly_call_id(*)
+      `
+        )
+        .order("due_date", { ascending: true })
+        .order("id", { ascending: true })
+    );
+
+    if (!occErr && Array.isArray(occRows)) {
+      return occRows
+        .filter((o) => {
+          if (o.weekly_call && o.weekly_call.is_active !== false) return true;
+          return (
+            includeInactiveCompleted &&
+            String(o.status || "").toLowerCase() === "completed"
+          );
+        })
+        .map((o) => {
+          const tpl = o.weekly_call || {};
+          const dueStr = o.due_date ? String(o.due_date).slice(0, 10) : null;
+          return {
+            ...tpl,
+            id: o.id,
+            occurrence_id: o.id,
+            weekly_call_id: o.weekly_call_id,
+            calling_person_id: o.calling_person_id ?? tpl.calling_person_id ?? null,
+            status: o.status || "Pending",
+            has_issue: o.has_issue,
+            customer_said: o.customer_said,
+            remarks: o.remarks,
+            proof_url: o.proof_url,
+            scheduled_for_date: o.scheduled_for_date,
+            due_date: dueStr,
+            occurrence_date: dueStr,
+            scheduled_date: dueStr,
+            is_today: dueStr === todayStr,
+            is_occurrence: true,
+            actual_date: o.completed_at,
+            completed_at: o.completed_at,
+            updated_at: o.updated_at,
+            created_at: o.created_at,
+          };
+        });
+    }
+  } catch (occLoadErr) {
+    console.warn("weekly_call_occurrences fallback:", occLoadErr?.message);
+  }
+
+  // Try the RPC fallback; if it doesn't exist or fails, fallback to direct query
   const rpcRes = await supabase.rpc("get_weekly_calls_scheduled");
   if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) {
     return rpcRes.data;
@@ -1409,7 +1657,6 @@ export const fetchWeeklyCalls = async () => {
   if (!rows || rows.length === 0) return [];
 
   const DAY_MAP = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
-  const now = new Date();
   now.setHours(0, 0, 0, 0);
   const dow = now.getDay();
   const diffMon = dow === 0 ? 6 : dow - 1;
@@ -1426,11 +1673,10 @@ export const fetchWeeklyCalls = async () => {
     days.forEach((dayName) => {
       const targetIdx = DAY_MAP[String(dayName).toLowerCase()];
       if (targetIdx == null) return;
-      let diff = targetIdx - 1; // offset from Monday (Monday=0 in our week)
+      let diff = targetIdx - 1;
       if (diff < 0) diff += 7;
       const occDate = new Date(monday);
       occDate.setDate(monday.getDate() + diff);
-      const pad = (n) => String(n).padStart(2, "0");
       const dateStr = `${occDate.getFullYear()}-${pad(occDate.getMonth() + 1)}-${pad(occDate.getDate())}`;
       const isToday = occDate.getTime() === now.getTime();
       expanded.push({ ...row, occurrence_date: dateStr, is_today: isToday });
@@ -1440,13 +1686,39 @@ export const fetchWeeklyCalls = async () => {
   return expanded;
 };
 
-export const updateWeeklyCall = async (id, { has_issue, customer_said, proof_url, status }) => {
+export const updateWeeklyCall = async (
+  id,
+  { has_issue, customer_said, remarks, proof_url, status } = {}
+) => {
+  const finalStatus = status || (has_issue ? "Issue" : "Completed");
+  const nowIso = new Date().toISOString();
+  const occPatch = {
+    has_issue: has_issue ?? null,
+    customer_said: customer_said ? String(customer_said).trim() : null,
+    remarks: remarks ? String(remarks).trim() : null,
+    proof_url: proof_url || null,
+    status: finalStatus,
+    completed_at: finalStatus.toLowerCase() === "completed" ? nowIso : null,
+    updated_at: nowIso,
+  };
+
+  const { data: occData, error: occErr } = await supabase
+    .from("weekly_call_occurrences")
+    .update(occPatch)
+    .eq("id", id)
+    .select()
+    .maybeSingle();
+
+  if (!occErr && occData) {
+    return occData;
+  }
+
   const patch = {
     has_issue: has_issue ?? null,
     customer_said: customer_said ? String(customer_said).trim() : null,
     proof_url: proof_url || null,
-    status: status || (has_issue ? "Issue" : "Completed"),
-    updated_at: new Date().toISOString(),
+    status: finalStatus,
+    updated_at: nowIso,
   };
   const { data, error } = await supabase
     .from("weekly_calls")
@@ -1460,34 +1732,71 @@ export const updateWeeklyCall = async (id, { has_issue, customer_said, proof_url
 
 // ─── Orders (Order System) ───────────────────────────────────────────────────
 
-export const fetchOrders = async () => {
-  let { data, error } = await supabase
-    .from("orders")
-    .select("*, mis:users!mis_id(name, username)")
-    .order("created_at", { ascending: false });
-
+async function fetchCompanyManagerLookup() {
+  let { data: usersData, error } = await supabase
+    .from("users")
+    .select("id, name, username, role, company_name, account_manager_id");
   if (error) {
-    // Fallback: support legacy staff_id if migration hasn't been run yet
-    const legacy = await supabase
-      .from("orders")
-      .select("*, mis:users!staff_id(name, username)")
-      .order("created_at", { ascending: false });
-    if (!legacy.error) return legacy.data || [];
-
-    // Fallback 2: Plain select if foreign key is not created yet
-    const plain = await supabase
-      .from("orders")
-      .select("*")
-      .order("created_at", { ascending: false });
-    if (!plain.error) return plain.data || [];
-
-    throw error;
+    const fb = await supabase
+      .from("users")
+      .select("id, name, username, role, company_name");
+    usersData = fb.data || [];
   }
-  return data || [];
+  const userById = new Map((usersData || []).map((u) => [Number(u.id), u]));
+  const companyByParty = new Map();
+  for (const u of usersData || []) {
+    if (u.role !== "company") continue;
+    const keys = [u.company_name, u.name]
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter(Boolean);
+    for (const k of keys) {
+      if (
+        !companyByParty.has(k) ||
+        (u.account_manager_id && !companyByParty.get(k).account_manager_id)
+      ) {
+        companyByParty.set(k, u);
+      }
+    }
+  }
+  return { usersData: usersData || [], userById, companyByParty };
+}
+
+export const fetchOrders = async () => {
+  const { data: orders, error } = await supabase
+    .from("orders")
+    .select("*")
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  const rows = orders || [];
+  if (rows.length === 0) return [];
+
+  try {
+    const { userById, companyByParty } = await fetchCompanyManagerLookup();
+    return rows.map((o) => {
+      const key = String(o.party_name || "").trim().toLowerCase();
+      const comp = companyByParty.get(key);
+      const mgrId = comp?.account_manager_id || o.mis_id || o.staff_id || null;
+      const mgr = mgrId ? userById.get(Number(mgrId)) : null;
+      const managerSummary = mgr
+        ? { id: mgr.id, name: mgr.name, username: mgr.username }
+        : null;
+      return {
+        ...o,
+        company_id: comp?.id || null,
+        account_manager_id: mgrId ? Number(mgrId) : null,
+        account_manager: managerSummary,
+        mis: managerSummary,
+      };
+    });
+  } catch (e) {
+    console.warn("Could not enrich orders with account manager:", e);
+    return rows;
+  }
 };
 
 export const createOrder = async (payload) => {
-  const misId = payload.mis_id ?? payload.staff_id;
+  const assignedManagerId =
+    payload.account_manager_id ?? payload.mis_id ?? payload.staff_id ?? null;
   const row = {
     party_name: payload.party_name,
     type_of_work: payload.type_of_work || "Project",
@@ -1505,34 +1814,19 @@ export const createOrder = async (payload) => {
     status: payload.status || "Submitted",
     remarks: payload.remarks || null,
     created_by: payload.created_by || null,
-    mis_id: misId ? Number(misId) : null,
   };
 
-  let { data, error } = await supabase
+  const { data, error } = await supabase
     .from("orders")
     .insert([row])
     .select()
     .single();
-
-  if (error && (error.message?.includes("mis_id") || error.code === "PGRST204")) {
-    // Fallback when DB table still has staff_id instead of mis_id
-    delete row.mis_id;
-    row.staff_id = misId ? Number(misId) : null;
-    const res = await supabase
-      .from("orders")
-      .insert([row])
-      .select()
-      .single();
-    if (res.error) throw res.error;
-    return res.data;
-  }
-
   if (error) throw error;
 
-  // Auto-assign existing defined MIS tasks to this new order if an MIS person was assigned
-  if (data?.id && (data.mis_id || data.staff_id)) {
+  // Auto-assign existing defined MIS tasks to this new order if an Account Manager is linked
+  if (data?.id && assignedManagerId) {
     try {
-      const assignedMis = Number(data.mis_id || data.staff_id);
+      const assignedMis = Number(assignedManagerId);
       const { data: templates } = await supabase
         .from("mis_tasks")
         .select("task_name, description, day_name");
@@ -1552,17 +1846,19 @@ export const createOrder = async (payload) => {
           task_name: t.task_name,
           description: t.description,
           day_name: t.day_name,
+          start_date: toDateStr(firstOccurrenceOnOrAfter(new Date(), t.day_name)),
           status: "Pending",
           created_by: data.created_by,
         }));
         await supabase.from("mis_tasks").insert(newRows);
+        await syncTaskOccurrences(true);
       }
     } catch (e) {
       console.warn("Auto-populating MIS tasks for new order failed:", e);
     }
   }
 
-  notifyOrderReceived(data);
+  if (!payload.skipNotify) notifyOrderReceived(data);
   return data;
 };
 
@@ -1570,23 +1866,22 @@ export const createOrder = async (payload) => {
 
 export const ensureOrderMISTasksSynced = async () => {
   try {
-    // 1. Fetch all active orders where an MIS person is assigned
-    let { data: activeOrders, error: ordErr } = await supabase
-      .from("orders")
-      .select("id, serial_number, party_name, mis_id")
-      .not("mis_id", "is", null);
+    // 1. Resolve each order's Account Manager from its company row (users.account_manager_id)
+    const [{ data: allOrders }, { companyByParty }] = await Promise.all([
+      supabase.from("orders").select("*"),
+      fetchCompanyManagerLookup(),
+    ]);
 
-    if (ordErr || !activeOrders || activeOrders.length === 0) {
-      const fallback = await supabase
-        .from("orders")
-        .select("id, serial_number, party_name, staff_id")
-        .not("staff_id", "is", null);
-      if (fallback.data) {
-        activeOrders = fallback.data.map((o) => ({ ...o, mis_id: o.staff_id }));
-      }
-    }
+    const activeOrders = (allOrders || [])
+      .map((o) => {
+        const key = String(o.party_name || "").trim().toLowerCase();
+        const comp = companyByParty.get(key);
+        const mgrId = comp?.account_manager_id || o.mis_id || o.staff_id || null;
+        return mgrId ? { ...o, mis_id: Number(mgrId) } : null;
+      })
+      .filter(Boolean);
 
-    if (!activeOrders || activeOrders.length === 0) return;
+    if (activeOrders.length === 0) return;
 
     // 2. Fetch all existing MIS tasks
     const { data: existingTasks } = await supabase
@@ -1634,13 +1929,14 @@ export const ensureOrderMISTasksSynced = async () => {
             task_name: tpl.task_name,
             description: tpl.description,
             day_name: tpl.day_name,
+            start_date: toDateStr(firstOccurrenceOnOrAfter(new Date(), tpl.day_name)),
             status: "Pending",
           });
         }
       }
     }
 
-    // Auto-takeover: If an order's mis_id changed, sync assigned_user_id on tasks
+    // Auto-takeover: If an order's mis_id changed, sync assigned_user_id on tasks & open occurrences
     for (const ord of activeOrders) {
       const ordMisId = Number(ord.mis_id);
       const mismatched = allTasks.filter(
@@ -1648,6 +1944,15 @@ export const ensureOrderMISTasksSynced = async () => {
       );
       for (const m of mismatched) {
         await supabase.from("mis_tasks").update({ assigned_user_id: ordMisId }).eq("id", m.id);
+        try {
+          await supabase
+            .from("mis_task_occurrences")
+            .update({ assigned_user_id: ordMisId })
+            .eq("mis_task_id", m.id)
+            .neq("status", "Completed");
+        } catch {
+          /* ignore if table not present */
+        }
       }
     }
 
@@ -1662,6 +1967,7 @@ export const ensureOrderMISTasksSynced = async () => {
 
     if (toInsert.length > 0) {
       await supabase.from("mis_tasks").insert(toInsert);
+      await syncTaskOccurrences(true);
     }
 
     // Keep template rows — they are valid tasks awaiting assignment.
@@ -1701,101 +2007,106 @@ export const fetchMISTasks = async ({
         .eq("username", username)
         .maybeSingle();
       if (u?.id) resolvedUserId = u.id;
-    } catch (_) {}
+    } catch {
+      /* ignore lookup failure */
+    }
   }
 
-  // Pre-fetch assigned orders if non-admin user
+  // Lookup company -> account_manager_id associations and orders
   let userOrderIds = [];
   let userOrdersMap = new Map();
-  if (!isAdmin && resolvedUserId) {
-    try {
-      let { data: userOrders } = await supabase
-        .from("orders")
-        .select("id, serial_number, party_name, mis_id")
-        .eq("mis_id", resolvedUserId);
+  let lookupUsersById = new Map();
+  let companiesByManager = new Map();
+  let managedCompanies = [];
+  let allOrders = [];
 
-      if (!userOrders || userOrders.length === 0) {
-        const fb = await supabase
-          .from("orders")
-          .select("id, serial_number, party_name, staff_id")
-          .eq("staff_id", resolvedUserId);
-        if (fb.data) userOrders = fb.data;
+  try {
+    const [{ data: ordRows }, { usersData, userById, companyByParty }] = await Promise.all([
+      supabase.from("orders").select("*"),
+      fetchCompanyManagerLookup(),
+    ]);
+    allOrders = ordRows || [];
+    lookupUsersById = userById;
+
+    for (const u of usersData) {
+      if (u.role === "company" && u.account_manager_id) {
+        const mId = Number(u.account_manager_id);
+        if (!companiesByManager.has(mId)) companiesByManager.set(mId, []);
+        companiesByManager.get(mId).push(u);
       }
+    }
 
-      (userOrders || []).forEach((o) => {
-        userOrderIds.push(o.id);
-        userOrdersMap.set(o.id, o);
-      });
-    } catch (_) {}
-  }
+    if (resolvedUserId) {
+      managedCompanies = companiesByManager.get(resolvedUserId) || [];
+      if (!isAdmin) {
+        for (const o of allOrders) {
+          const key = String(o.party_name || "").trim().toLowerCase();
+          const comp = companyByParty.get(key);
+          const mgrId = comp?.account_manager_id || o.mis_id || o.staff_id || null;
+          if (Number(mgrId) === resolvedUserId) {
+            userOrderIds.push(o.id);
+            userOrdersMap.set(o.id, o);
+          }
+        }
+      }
+    }
+  } catch (_) {}
 
-  let query = supabase
-    .from("mis_tasks")
-    .select(
-      `
+  const isAccountManager = managedCompanies.length > 0 || userOrderIds.length > 0;
+  const selectedMgrId =
+    isAdmin && selectedAssignedUserId && selectedAssignedUserId !== "all"
+      ? Number(selectedAssignedUserId)
+      : null;
+  const selectedIsAccountManager =
+    selectedMgrId != null && (companiesByManager.get(selectedMgrId)?.length || 0) > 0;
+
+  const applyScope = (q) => {
+    if (orderId) q = q.eq("order_id", Number(orderId));
+    if (isAdmin) {
+      if (selectedMgrId != null) {
+        q = selectedIsAccountManager
+          ? q.or(`assigned_user_id.eq.${selectedMgrId},and(order_id.is.null,assigned_user_id.is.null)`)
+          : q.eq("assigned_user_id", selectedMgrId);
+      }
+    } else if (resolvedUserId) {
+      const parts = [`assigned_user_id.eq.${resolvedUserId}`];
+      if (userOrderIds.length > 0) parts.push(`order_id.in.(${userOrderIds.join(",")})`);
+      if (isAccountManager) parts.push(`and(order_id.is.null,assigned_user_id.is.null)`);
+      q = parts.length === 1 ? q.eq("assigned_user_id", resolvedUserId) : q.or(parts.join(","));
+    }
+    if (paginated) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      q = q.range(from, to);
+    }
+    return q;
+  };
+
+  let query = applyScope(
+    supabase
+      .from("mis_tasks")
+      .select(
+        `
       *,
-      order:orders!order_id(id, serial_number, party_name, mis_id),
+      order:orders!order_id(id, serial_number, party_name),
       assigned_user:users!assigned_user_id(id, name, username)
     `,
-      paginated ? { count: "exact" } : undefined
-    )
-    .order("created_at", { ascending: false });
-
-  if (orderId) {
-    query = query.eq("order_id", Number(orderId));
-  }
-
-  if (isAdmin) {
-    if (selectedAssignedUserId && selectedAssignedUserId !== "all") {
-      query = query.eq("assigned_user_id", Number(selectedAssignedUserId));
-    }
-  } else if (resolvedUserId) {
-    if (userOrderIds.length > 0) {
-      query = query.or(
-        `assigned_user_id.eq.${resolvedUserId},order_id.in.(${userOrderIds.join(",")})`
-      );
-    } else {
-      query = query.eq("assigned_user_id", resolvedUserId);
-    }
-  }
-
-  if (paginated) {
-    const from = page * pageSize;
-    const to = from + pageSize - 1;
-    query = query.range(from, to);
-  }
+        paginated ? { count: "exact" } : undefined
+      )
+      .order("created_at", { ascending: false })
+  );
 
   let { data, error, count: totalCount } = await query;
 
   // Fallback if PostgREST schema cache / foreign key syntax differs
   if (error) {
     try {
-      let plainQuery = supabase
-        .from("mis_tasks")
-        .select("*", paginated ? { count: "exact" } : undefined)
-        .order("created_at", { ascending: false });
-
-      if (orderId) plainQuery = plainQuery.eq("order_id", Number(orderId));
-      if (isAdmin) {
-        if (selectedAssignedUserId && selectedAssignedUserId !== "all") {
-          plainQuery = plainQuery.eq("assigned_user_id", Number(selectedAssignedUserId));
-        }
-      } else if (resolvedUserId) {
-        if (userOrderIds.length > 0) {
-          plainQuery = plainQuery.or(
-            `assigned_user_id.eq.${resolvedUserId},order_id.in.(${userOrderIds.join(",")})`
-          );
-        } else {
-          plainQuery = plainQuery.eq("assigned_user_id", resolvedUserId);
-        }
-      }
-
-      if (paginated) {
-        const from = page * pageSize;
-        const to = from + pageSize - 1;
-        plainQuery = plainQuery.range(from, to);
-      }
-
+      const plainQuery = applyScope(
+        supabase
+          .from("mis_tasks")
+          .select("*", paginated ? { count: "exact" } : undefined)
+          .order("created_at", { ascending: false })
+      );
       const res = await plainQuery;
       if (res.error) return paginated ? { rows: [], count: 0 } : [];
       data = res.data || [];
@@ -1820,7 +2131,7 @@ export const fetchMISTasks = async ({
 
     const [ordersRes, usersRes] = await Promise.all([
       missingOrderIds.length
-        ? supabase.from("orders").select("id, serial_number, party_name, mis_id").in("id", missingOrderIds)
+        ? supabase.from("orders").select("id, serial_number, party_name").in("id", missingOrderIds)
         : { data: [] },
       missingUserIds.length
         ? supabase.from("users").select("id, name, username").in("id", missingUserIds)
@@ -1829,39 +2140,342 @@ export const fetchMISTasks = async ({
 
     const orderMap = new Map((ordersRes.data || []).map((o) => [o.id, o]));
     const userMap = new Map((usersRes.data || []).map((u) => [u.id, u]));
+    const associatedManagersList = Array.from(companiesByManager.keys())
+      .map((id) => lookupUsersById.get(id))
+      .filter(Boolean)
+      .map((u) => ({ id: u.id, name: u.name, username: u.username }));
 
     data = data.map((t) => {
       let order = t.order || orderMap.get(t.order_id) || (t.order_id ? userOrdersMap.get(t.order_id) : null);
-      let assigned_user = t.assigned_user || userMap.get(t.assigned_user_id) || null;
+      let assigned_user = t.assigned_user || userMap.get(t.assigned_user_id) || lookupUsersById.get(Number(t.assigned_user_id)) || null;
+      const isTemplate = !t.order_id && !t.assigned_user_id;
 
       // If task has no order attached, but user has an assigned order, attach user's primary assigned order
       if (!isAdmin && resolvedUserId && !order && userOrdersMap.size > 0) {
         order = userOrdersMap.values().next().value || null;
       }
 
+      let managed_companies = [];
+      if (!isAdmin && resolvedUserId && isAccountManager) {
+        if (isTemplate && !assigned_user) {
+          const u = lookupUsersById.get(resolvedUserId);
+          if (u) assigned_user = { id: u.id, name: u.name, username: u.username };
+        }
+        managed_companies = managedCompanies.map((c) => c.company_name || c.name).filter(Boolean);
+      } else if (isAdmin && isTemplate) {
+        if (selectedMgrId != null && selectedIsAccountManager) {
+          const u = lookupUsersById.get(selectedMgrId);
+          if (u && !assigned_user) assigned_user = { id: u.id, name: u.name, username: u.username };
+          managed_companies = (companiesByManager.get(selectedMgrId) || [])
+            .map((c) => c.company_name || c.name)
+            .filter(Boolean);
+        }
+      }
+
       return {
         ...t,
         order,
         assigned_user,
+        managed_companies,
+        _associatedManagers: isTemplate ? associatedManagersList : [],
       };
     });
   }
 
-  // Final fallback filter in memory for non-admin to ensure assigned orders & tasks are always included
+  // Final fallback filter in memory for non-admin: include assigned tasks, managed orders,
+  // and template MIS tasks when the user is an associated Account Manager.
   if (!isAdmin && resolvedUserId) {
     data = data.filter((t) => {
       const matchesUser = Number(t.assigned_user_id) === resolvedUserId;
       const matchesOrder = t.order_id && userOrderIds.map(Number).includes(Number(t.order_id));
-      return matchesUser || matchesOrder;
+      const matchesManagerTemplate = isAccountManager && !t.order_id && !t.assigned_user_id;
+      return matchesUser || matchesOrder || matchesManagerTemplate;
     });
   }
 
   // Show all tasks from mis_tasks table — including template rows with no order/assignee yet.
+  // Apply weekly checklist cycle info: tasks completed in an earlier week roll over to Pending
+  // for their next week, while uncompleted tasks stay Pending from their original week's date.
+  const rolloverUpdates = [];
+  data = data.map((t) => {
+    const cycle = getMisTaskCycleInfo(t);
+    if (cycle.needsRollover && t.id) {
+      rolloverUpdates.push({
+        id: t.id,
+        start_date: cycle.nextRolloverStartDateStr,
+      });
+    }
+    return {
+      ...t,
+      status: cycle.status,
+      start_date: cycle.needsRollover ? cycle.nextRolloverStartDateStr : t.start_date,
+      remarks: cycle.needsRollover ? null : t.remarks,
+      due_date: cycle.scheduledDateStr,
+      _cycle: cycle,
+    };
+  });
+
+  if (rolloverUpdates.length > 0) {
+    const nowIso = new Date().toISOString();
+    Promise.all(
+      rolloverUpdates.map((u) =>
+        supabase
+          .from("mis_tasks")
+          .update({
+            status: "Pending",
+            start_date: u.start_date,
+            remarks: null,
+            updated_at: nowIso,
+          })
+          .eq("id", u.id)
+      )
+    ).catch((e) => console.warn("MIS weekly rollover sync failed:", e));
+  }
 
   if (paginated) {
     return { rows: data, count: totalCount ?? data.length };
   }
   return data;
+};
+
+export const fetchMISOccurrences = async ({
+  userId = null,
+  username = null,
+  userRole = "admin",
+  selectedAssignedUserId = "all",
+  orderId = null,
+  skipSync = false,
+  includeInactiveCompleted = false,
+} = {}) => {
+  const role = (userRole || "").toLowerCase();
+  const isAdmin = role === "admin" || role === "superadmin" || role === "hod";
+
+  if (!skipSync) {
+    ensureOrderMISTasksSynced().catch((e) =>
+      console.warn("MIS auto-sync failed:", e)
+    );
+  }
+
+  let resolvedUserId = userId ? Number(userId) : null;
+  if (!resolvedUserId && username) {
+    try {
+      const { data: u } = await supabase
+        .from("users")
+        .select("id")
+        .eq("username", username)
+        .maybeSingle();
+      if (u?.id) resolvedUserId = u.id;
+    } catch {
+      /* ignore lookup failure */
+    }
+  }
+
+  let userOrderIds = [];
+  let userOrdersMap = new Map();
+  let lookupUsersById = new Map();
+  let companiesByManager = new Map();
+  let managedCompanies = [];
+
+  try {
+    const [{ data: ordRows }, { usersData, userById, companyByParty }] = await Promise.all([
+      supabase.from("orders").select("*"),
+      fetchCompanyManagerLookup(),
+    ]);
+    lookupUsersById = userById;
+
+    for (const u of usersData) {
+      if (u.role === "company" && u.account_manager_id) {
+        const mId = Number(u.account_manager_id);
+        if (!companiesByManager.has(mId)) companiesByManager.set(mId, []);
+        companiesByManager.get(mId).push(u);
+      }
+    }
+
+    if (resolvedUserId) {
+      managedCompanies = companiesByManager.get(resolvedUserId) || [];
+      if (!isAdmin) {
+        for (const o of ordRows || []) {
+          const key = String(o.party_name || "").trim().toLowerCase();
+          const comp = companyByParty.get(key);
+          const mgrId = comp?.account_manager_id || o.mis_id || o.staff_id || null;
+          if (Number(mgrId) === resolvedUserId) {
+            userOrderIds.push(o.id);
+            userOrdersMap.set(o.id, o);
+          }
+        }
+      }
+    }
+  } catch {
+    /* ignore lookup failure */
+  }
+
+  const isAccountManager = managedCompanies.length > 0 || userOrderIds.length > 0;
+  const selectedMgrId =
+    isAdmin && selectedAssignedUserId && selectedAssignedUserId !== "all"
+      ? Number(selectedAssignedUserId)
+      : null;
+
+  try {
+    await syncTaskOccurrences();
+
+    const buildOccQuery = (withJoins = true) => {
+      let q = supabase
+        .from("mis_task_occurrences")
+        .select(
+          withJoins
+            ? `
+        *,
+        mis_task:mis_tasks!mis_task_id(*),
+        order:orders!order_id(id, serial_number, party_name),
+        assigned_user:users!assigned_user_id(id, name, username)
+      `
+            : "*"
+        )
+        .order("due_date", { ascending: true })
+        .order("id", { ascending: true });
+
+      if (orderId) q = q.eq("order_id", Number(orderId));
+      if (isAdmin && selectedMgrId != null) {
+        q = q.eq("assigned_user_id", selectedMgrId);
+      } else if (!isAdmin && resolvedUserId) {
+        const parts = [`assigned_user_id.eq.${resolvedUserId}`];
+        if (userOrderIds.length > 0) parts.push(`order_id.in.(${userOrderIds.join(",")})`);
+        if (isAccountManager) parts.push(`and(order_id.is.null,assigned_user_id.is.null)`);
+        q = parts.length === 1 ? q.eq("assigned_user_id", resolvedUserId) : q.or(parts.join(","));
+      }
+      return q;
+    };
+
+    let { data: occRows, error: occErr } = await pageAllRows(() => buildOccQuery(true));
+    if (occErr) {
+      const plain = await pageAllRows(() => buildOccQuery(false));
+      if (!plain.error) {
+        occRows = plain.data;
+        occErr = null;
+      }
+    }
+
+    if (!occErr && Array.isArray(occRows) && occRows.length === 0 && !skipSync) {
+      await ensureOrderMISTasksSynced();
+      await syncTaskOccurrences(true);
+      const retry = await pageAllRows(() => buildOccQuery(true));
+      if (!retry.error && Array.isArray(retry.data)) {
+        occRows = retry.data;
+      } else if (retry.error) {
+        const plainRetry = await pageAllRows(() => buildOccQuery(false));
+        if (!plainRetry.error && Array.isArray(plainRetry.data)) {
+          occRows = plainRetry.data;
+        }
+      }
+    }
+
+    if (!occErr && Array.isArray(occRows) && occRows.length > 0) {
+      // Manual enrichment if plain query fallback was used
+      const missingTplIds = [
+        ...new Set(occRows.filter((o) => o.mis_task_id && !o.mis_task).map((o) => o.mis_task_id)),
+      ];
+      const missingOrderIds = [
+        ...new Set(occRows.filter((o) => o.order_id && !o.order).map((o) => o.order_id)),
+      ];
+      const [tplRes, ordRes] = await Promise.all([
+        missingTplIds.length
+          ? supabase.from("mis_tasks").select("*").in("id", missingTplIds)
+          : { data: [] },
+        missingOrderIds.length
+          ? supabase.from("orders").select("id, serial_number, party_name").in("id", missingOrderIds)
+          : { data: [] },
+      ]);
+      const tplMap = new Map((tplRes.data || []).map((t) => [Number(t.id), t]));
+      const ordMap = new Map((ordRes.data || []).map((o) => [Number(o.id), o]));
+
+      const associatedManagersList = Array.from(companiesByManager.keys())
+        .map((id) => lookupUsersById.get(id))
+        .filter(Boolean)
+        .map((u) => ({ id: u.id, name: u.name, username: u.username }));
+
+      let mapped = occRows
+        .filter((o) => {
+          const tpl = o.mis_task || tplMap.get(Number(o.mis_task_id));
+          if (!tpl || tpl.is_active !== false) return true;
+          return (
+            includeInactiveCompleted &&
+            String(o.status || "").toLowerCase() === "completed"
+          );
+        })
+        .map((o) => {
+          const tpl = o.mis_task || tplMap.get(Number(o.mis_task_id)) || {};
+          const effOrderId = o.order_id ?? tpl.order_id ?? null;
+          const effUserId = o.assigned_user_id ?? tpl.assigned_user_id ?? null;
+          let order =
+            o.order ||
+            (effOrderId ? ordMap.get(Number(effOrderId)) || userOrdersMap.get(effOrderId) : null) ||
+            null;
+          let assigned_user =
+            o.assigned_user ||
+            (effUserId ? lookupUsersById.get(Number(effUserId)) : null) ||
+            null;
+          if (!isAdmin && resolvedUserId && !order && userOrdersMap.size > 0) {
+            order = userOrdersMap.values().next().value || null;
+          }
+          const isTemplate = !effOrderId && !effUserId;
+          const managed_companies =
+            !isAdmin && resolvedUserId && managedCompanies.length > 0
+              ? managedCompanies.map((c) => c.company_name || c.name).filter(Boolean)
+              : [];
+          const dueStr = o.due_date ? String(o.due_date).slice(0, 10) : null;
+          const baseRow = {
+            ...tpl,
+            id: o.id,
+            occurrence_id: o.id,
+            mis_task_id: o.mis_task_id,
+            order_id: effOrderId,
+            assigned_user_id: effUserId,
+            order,
+            assigned_user,
+            managed_companies,
+            _associatedManagers: isTemplate ? associatedManagersList : [],
+            scheduled_for_date: o.scheduled_for_date,
+            due_date: dueStr,
+            status: o.status || "Pending",
+            remarks: o.remarks,
+            completed_at: o.completed_at,
+            last_completed_at: o.completed_at,
+            completed_by: o.completed_by,
+            is_occurrence: true,
+            created_at: o.created_at,
+            updated_at: o.updated_at,
+          };
+          return {
+            ...baseRow,
+            _cycle: getMisTaskCycleInfo(baseRow),
+          };
+        });
+
+      if (!isAdmin && resolvedUserId) {
+        mapped = mapped.filter((t) => {
+          const matchesUser = Number(t.assigned_user_id) === resolvedUserId;
+          const matchesOrder =
+            t.order_id && userOrderIds.map(Number).includes(Number(t.order_id));
+          const matchesManagerTemplate =
+            isAccountManager && !t.order_id && !t.assigned_user_id;
+          return matchesUser || matchesOrder || matchesManagerTemplate;
+        });
+      }
+
+      return mapped;
+    }
+  } catch (occErr) {
+    console.warn("mis_task_occurrences fallback:", occErr?.message);
+  }
+
+  return fetchMISTasks({
+    userId,
+    username,
+    userRole,
+    selectedAssignedUserId,
+    orderId,
+    skipSync,
+  });
 };
 
 export const createMISTasksBatch = async ({
@@ -1875,16 +2489,20 @@ export const createMISTasksBatch = async ({
   const validTasks = tasks.filter((t) => t.task_name && t.task_name.trim());
   if (!validTasks.length) return [];
 
-  // If a specific order is selected, assign to that order's mis_id (or explicit assigned_user_id)
+  // If a specific order is selected, assign to that order's company Account Manager (or explicit assigned_user_id)
   if (order_id) {
     let assignedUser = assigned_user_id ? Number(assigned_user_id) : null;
     if (!assignedUser) {
-      const { data: ord } = await supabase
-        .from("orders")
-        .select("mis_id, staff_id")
-        .eq("id", Number(order_id))
-        .maybeSingle();
-      if (ord?.mis_id || ord?.staff_id) assignedUser = Number(ord.mis_id || ord.staff_id);
+      const [{ data: ord }, { companyByParty }] = await Promise.all([
+        supabase.from("orders").select("*").eq("id", Number(order_id)).maybeSingle(),
+        fetchCompanyManagerLookup(),
+      ]);
+      if (ord) {
+        const key = String(ord.party_name || "").trim().toLowerCase();
+        const comp = companyByParty.get(key);
+        const mgrId = comp?.account_manager_id || ord.mis_id || ord.staff_id || null;
+        if (mgrId) assignedUser = Number(mgrId);
+      }
     }
 
     const rows = [];
@@ -1897,6 +2515,7 @@ export const createMISTasksBatch = async ({
           task_name: t.task_name.trim(),
           description: t.description?.trim() || null,
           day_name: day,
+          start_date: toDateStr(firstOccurrenceOnOrAfter(new Date(), day)),
           status: "Pending",
           created_by: created_by ? Number(created_by) : null,
         });
@@ -1905,29 +2524,39 @@ export const createMISTasksBatch = async ({
 
     const { data, error } = await supabase.from("mis_tasks").insert(rows).select();
     if (error) throw error;
+    await syncTaskOccurrences(true);
     return data || [];
   }
 
-  // Automatic fan-out: When creating MIS tasks in general, distribute to ALL orders that have an assigned MIS person!
-  const { data: ordersWithMis } = await supabase
-    .from("orders")
-    .select("id, mis_id, staff_id, party_name")
-    .or("mis_id.not.is.null,staff_id.not.is.null");
+  // Automatic fan-out: When creating MIS tasks in general, distribute to ALL orders whose company has an assigned Account Manager!
+  const [{ data: allOrders }, { companyByParty }] = await Promise.all([
+    supabase.from("orders").select("*"),
+    fetchCompanyManagerLookup(),
+  ]);
 
-  const activeOrders = (ordersWithMis || []).filter((o) => o.mis_id || o.staff_id);
+  const activeOrders = (allOrders || [])
+    .map((o) => {
+      const key = String(o.party_name || "").trim().toLowerCase();
+      const comp = companyByParty.get(key);
+      const mgrId = comp?.account_manager_id || o.mis_id || o.staff_id || null;
+      return mgrId ? { ...o, _mgrId: Number(mgrId) } : null;
+    })
+    .filter(Boolean);
 
   let rowsToInsert = [];
   if (activeOrders.length > 0) {
     for (const t of validTasks) {
       const days = Array.isArray(t.days) && t.days.length > 0 ? t.days : [t.day_name || "Monday"];
       for (const day of days) {
+        const startDateStr = toDateStr(firstOccurrenceOnOrAfter(new Date(), day));
         for (const ord of activeOrders) {
           rowsToInsert.push({
             order_id: ord.id,
-            assigned_user_id: Number(ord.mis_id || ord.staff_id),
+            assigned_user_id: ord._mgrId,
             task_name: t.task_name.trim(),
             description: t.description?.trim() || null,
             day_name: day,
+            start_date: startDateStr,
             status: "Pending",
             created_by: created_by ? Number(created_by) : null,
           });
@@ -1945,6 +2574,7 @@ export const createMISTasksBatch = async ({
           task_name: t.task_name.trim(),
           description: t.description?.trim() || null,
           day_name: day,
+          start_date: toDateStr(firstOccurrenceOnOrAfter(new Date(), day)),
           status: "Pending",
           created_by: created_by ? Number(created_by) : null,
         });
@@ -1954,17 +2584,49 @@ export const createMISTasksBatch = async ({
 
   const { data, error } = await supabase.from("mis_tasks").insert(rowsToInsert).select();
   if (error) throw error;
+  await syncTaskOccurrences(true);
   return data || [];
 };
 
-export const updateMISTaskStatus = async (taskId, status, remarks = null) => {
+export const updateMISTaskStatus = async (
+  taskId,
+  status,
+  remarks = null,
+  scheduledDateStr = null,
+  completedBy = null
+) => {
+  const nowIso = new Date().toISOString();
+  const isDone = String(status || "").toLowerCase() === "completed";
+
+  // Primary path: update occurrence row in mis_task_occurrences
+  const occPatch = {
+    status,
+    updated_at: nowIso,
+    completed_at: isDone ? nowIso : null,
+    ...(remarks !== null ? { remarks: remarks ? String(remarks).trim() : null } : {}),
+    ...(isDone && completedBy ? { completed_by: Number(completedBy) } : {}),
+  };
+
+  const { data: occData, error: occErr } = await supabase
+    .from("mis_task_occurrences")
+    .update(occPatch)
+    .eq("id", taskId)
+    .select()
+    .maybeSingle();
+
+  if (!occErr && occData) {
+    return occData;
+  }
+
+  // Fallback for legacy/local mode
   const patch = {
     status,
-    updated_at: new Date().toISOString(),
+    updated_at: nowIso,
   };
   if (remarks !== null) patch.remarks = remarks ? String(remarks).trim() : null;
-  if (status === "Completed") {
-    patch.last_completed_at = new Date().toISOString();
+  if (isDone) {
+    patch.last_completed_at = nowIso;
+    if (scheduledDateStr) patch.start_date = scheduledDateStr;
   }
 
   const { data, error } = await supabase
@@ -1999,7 +2661,7 @@ export const updateMISTask = async (taskId, updates = {}) => {
     .eq("id", taskId)
     .select(`
       *,
-      order:orders!order_id(id, serial_number, party_name, mis_id),
+      order:orders!order_id(id, serial_number, party_name),
       assigned_user:users!assigned_user_id(id, name, username)
     `)
     .single();
@@ -2008,6 +2670,18 @@ export const updateMISTask = async (taskId, updates = {}) => {
     const res = await supabase.from("mis_tasks").update(patch).eq("id", taskId).select().single();
     if (res.error) throw res.error;
     return res.data;
+  }
+
+  if (patch.assigned_user_id !== undefined) {
+    try {
+      await supabase
+        .from("mis_task_occurrences")
+        .update({ assigned_user_id: patch.assigned_user_id })
+        .eq("mis_task_id", taskId)
+        .neq("status", "Completed");
+    } catch {
+      /* ignore if table not present */
+    }
   }
   return data;
 };
@@ -2482,19 +3156,22 @@ export const submitApprovalResult = async (row, opts) => {
 };
 
 /**
- * Order Form: systems listed next to the quotation are saved under the company whose
- * name matches the order's party (shown later in Order List > company systems).
- * Returns { saved, skipped, noCompany }.
+ * Order Form: registers a new party as a company account (with login + details + account_manager_id),
+ * updates an existing company's account_manager_id if provided, and saves any quotation systems under it.
+ * Returns { saved, skipped, created, existed, companyId, accountManagerUpdated }.
  */
-export const createSystemsForParty = async (partyName, systems, login = null) => {
+export const createSystemsForParty = async (partyName, systems = [], login = null, accountManagerId = null) => {
   const companies = await fetchCompanies();
   const key = (partyName || "").trim().toLowerCase();
   let company = companies.find(
     (c) => (c.name || "").toLowerCase() === key || (c.company_name || "").toLowerCase() === key
   );
   let created = null;
+  let accountManagerUpdated = false;
+  const resolvedMgrId = accountManagerId ? Number(accountManagerId) : null;
+
   if (!company) {
-    // New party: register it as a company account so its systems have an owner
+    // New party: register it as a company account in users (role = 'company')
     const all = await fetchAllUsersForAdmin();
     const taken = new Set(all.map((u) => String(u.username).toLowerCase()));
     const base = key.replace(/[^a-z0-9]+/g, "").slice(0, 14) || "company";
@@ -2509,36 +3186,43 @@ export const createSystemsForParty = async (partyName, systems, login = null) =>
       role: "company",
       phone: (login?.phone || "").trim() || null,
       contact_person: (login?.contact_person || "").trim() || null,
-      contact_phone: (login?.contact_phone || "").trim() || null,
+      ...(resolvedMgrId ? { account_manager_id: resolvedMgrId } : {}),
       permission: { dashboard: true, "assign-task": true, "pending-tasks": true },
     });
     created = { username, password };
+  } else if (resolvedMgrId && Number(company.account_manager_id || 0) !== resolvedMgrId) {
+    await updateAccount(company.id, { account_manager_id: resolvedMgrId });
+    accountManagerUpdated = true;
   }
-  const existing = await fetchSystems(company.id);
-  const taken = new Set(existing.map((s) => (s.name || "").toLowerCase()));
+
+  const systemList = Array.isArray(systems) ? systems : [];
   let saved = 0;
   let skipped = 0;
-  for (const s of systems) {
-    const name = (s.name || "").trim();
-    if (!name || taken.has(name.toLowerCase())) {
-      skipped += 1;
-      continue;
+  if (systemList.length > 0) {
+    const existing = await fetchSystems(company.id);
+    const taken = new Set(existing.map((s) => (s.name || "").toLowerCase()));
+    for (const s of systemList) {
+      const name = (s.name || "").trim();
+      if (!name || taken.has(name.toLowerCase())) {
+        skipped += 1;
+        continue;
+      }
+      const { error } = await supabase.from("systems").insert([
+        {
+          company_id: company.id,
+          name,
+          department_name: (s.department || "").trim() || null,
+          description: (s.description || "").trim() || null,
+          type_of_system: "New System",
+          status_of_system: "Development",
+        },
+      ]);
+      if (error) throw error;
+      taken.add(name.toLowerCase());
+      saved += 1;
     }
-    const { error } = await supabase.from("systems").insert([
-      {
-        company_id: company.id,
-        name,
-        department_name: (s.department || "").trim() || null,
-        description: (s.description || "").trim() || null,
-        type_of_system: "New System",
-        status_of_system: "Development",
-      },
-    ]);
-    if (error) throw error;
-    taken.add(name.toLowerCase());
-    saved += 1;
   }
-  return { saved, skipped, created, existed: !created, companyId: company.id };
+  return { saved, skipped, created, existed: !created, companyId: company.id, accountManagerUpdated };
 };
 
 /**
@@ -2691,14 +3375,6 @@ export const fetchPendingCounts = async ({ userId = null, seesAll = false, withR
   const checklistCounts = async () => {
     try {
       const [cl, wk] = await Promise.all([fetchChecklistTasks(), fetchWeeklyCalls()]);
-      const now = new Date();
-      now.setHours(0, 0, 0, 0);
-      const dow = now.getDay();
-      const diffMon = dow === 0 ? 6 : dow - 1;
-      const wkStart = new Date(now);
-      wkStart.setDate(now.getDate() - diffMon);
-      const wkEnd = new Date(wkStart);
-      wkEnd.setDate(wkStart.getDate() + 6);
       // Members only see weekly calls assigned to them as the calling person
       // (matched by id when available, else by name) — mirror the page scoping.
       const scopedCalls = seesAll
@@ -2715,26 +3391,32 @@ export const fetchPendingCounts = async ({ userId = null, seesAll = false, withR
             const callerName = String(t.calling_person_name || "").trim().toLowerCase();
             return callerName !== "" && myNames.includes(callerName);
           });
-      const currentWeekCalls = scopedCalls.filter((t) => {
-        if (String(t.status || "").toLowerCase() === "completed") return false;
-        if (!t.occurrence_date) return true;
-        const d = new Date(t.occurrence_date + "T00:00:00");
-        if (isNaN(d)) return true;
-        d.setHours(0, 0, 0, 0);
-        return d >= wkStart && d <= wkEnd;
-      });
+      const pendingCalls = scopedCalls.filter(
+        (t) => String(t.status || "").toLowerCase() !== "completed"
+      );
       // Checklist pending scoped to the member (admins see all) — mirror the page.
       const pendingChecklist = cl.filter((t) => {
         if (String(t.status || "").toLowerCase() === "completed") return false;
         if (seesAll || !userId) return true;
         return String(t.assigned_to ?? "") === String(userId);
       });
-      // "Pending Task" badge = checklist + delegation + weekly calls (all pending).
-      const pendingDelegated = await scopedPendingDelegated();
+      // "Pending Task" badge = checklist + delegation + weekly calls + MIS tasks (all pending).
+      const [pendingDelegated, misRows] = await Promise.all([
+        scopedPendingDelegated(),
+        fetchMISOccurrences({
+          userId,
+          userRole: seesAll ? "admin" : "employee",
+          skipSync: true,
+        }).catch(() => []),
+      ]);
+      const pendingMisCount = (Array.isArray(misRows) ? misRows : []).filter(
+        (t) => String(t.status || "").toLowerCase() !== "completed"
+      ).length;
       counts["checklist-pending"] =
         pendingChecklist.length +
         pendingDelegated.length +
-        currentWeekCalls.length;
+        pendingCalls.length +
+        pendingMisCount;
     } catch {
       counts["checklist-pending"] = 0;
     }

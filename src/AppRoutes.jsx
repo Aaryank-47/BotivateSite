@@ -114,6 +114,7 @@ export default function AppRoutes() {
       companyData: companyInfo,
       userId,
     }
+    sessionStorage.removeItem("activeTab")
     sessionStorage.setItem("userSession", JSON.stringify(sessionData))
     localStorage.setItem("userData", JSON.stringify(userData))
 

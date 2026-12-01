@@ -56,6 +56,8 @@ import MeetingTrainingPage from "../Meeting";
 import MISTasksPage from "../MISTasks";
 import supabase from "../../../supabaseClient";
 import OverviewContent from "./OverviewContent";
+import ProfilePage from "../ProfilePage";
+import CompanyDashboardPage from "../CompanyDashboardPage";
 import {
   fetchSupabaseData,
   determineUserRole,
@@ -84,7 +86,6 @@ export default function AdminDashboard({
     }
   });
 
-  console.log("selected users : ", selectedUser);
   const [selectedSystem, setSelectedSystem] = useState(() => {
     try {
       return JSON.parse(sessionStorage.getItem("selectedSystem") || "null");
@@ -304,8 +305,7 @@ export default function AdminDashboard({
     setShowUserModal(true);
     setUserModalTab("pending");
   };
-  console.log("Selected user user : ", user);
-  console.log("SelectedUser  for taken from : ", selectedUser)
+  
   const isTabPermitted = () => {
     if (!userRole) return true;
     const role = userRole.toLowerCase();
@@ -339,6 +339,10 @@ export default function AdminDashboard({
 
     if (activeTab === "mis-tasks") {
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["mis-tasks"];
+    }
+
+    if (activeTab === "my-profile") {
+      return role === "admin" || role === "superadmin" || !!currentPermObj?.["my-profile"];
     }
 
     // Company tabs: always allowed for company role
@@ -429,7 +433,37 @@ export default function AdminDashboard({
     }
 
     switch (activeTab) {
+      case "my-profile":
+        return (
+          <ProfilePage
+            user={user}
+            userFilterData={userFilterData}
+            companyData={companyData}
+            username={username}
+            setActiveTab={setActiveTab}
+            userRole={userRole}
+          />
+        );
       case "overview":
+        // Employee / user logins land on the staff Profile Page instead of the
+        // admin-style overview dashboard.
+        if (userRole === "employee" || userRole === "user") {
+          return (
+            <ProfilePage
+              user={user}
+              userFilterData={userFilterData}
+              companyData={companyData}
+              username={username}
+              setActiveTab={setActiveTab}
+            />
+          );
+        }
+        // Company logins land on the client-profile style dashboard.
+        if (userRole === "company") {
+          return (
+            <CompanyDashboardPage companyData={companyData} />
+          );
+        }
         return (
           <OverviewContent
             users={teamMembers}

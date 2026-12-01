@@ -38,7 +38,10 @@ const DEFAULTS = {
   checklist_tasks: () => ({}),
   weekly_calls: () => ({}),
   orders: () => ({ status: "Submitted", type_of_work: "Project", nda_required: false }),
-  mis_tasks: () => ({ status: "Pending", created_at: nowIso(), updated_at: nowIso() }),
+  mis_tasks: () => ({ status: "Pending", is_active: true, created_at: nowIso(), updated_at: nowIso() }),
+  mis_task_occurrences: () => ({ status: "Pending", created_at: nowIso(), updated_at: nowIso() }),
+  checklist_occurrences: () => ({ status: "Pending", created_at: nowIso(), updated_at: nowIso() }),
+  weekly_call_occurrences: () => ({ status: "Pending", created_at: nowIso(), updated_at: nowIso() }),
 };
 
 const UNIQUE = { users: ["username"], user_tasks: ["task_no"], orders: ["serial_number"] };
@@ -49,7 +52,17 @@ const applyTriggers = (table, row) => {
   if (table === "mis_tasks" && !row.assigned_user_id && row.order_id) {
     const orders = db.tables.orders || [];
     const ord = orders.find((o) => String(o.id) === String(row.order_id));
-    if (ord?.mis_id) row.assigned_user_id = ord.mis_id;
+    if (ord) {
+      const party = String(ord.party_name || "").trim().toLowerCase();
+      const comp = (db.tables.users || []).find(
+        (u) =>
+          u.role === "company" &&
+          (String(u.company_name || "").trim().toLowerCase() === party ||
+            String(u.name || "").trim().toLowerCase() === party)
+      );
+      const mgrId = comp?.account_manager_id || ord.mis_id || ord.staff_id;
+      if (mgrId) row.assigned_user_id = mgrId;
+    }
   }
   return row;
 };
