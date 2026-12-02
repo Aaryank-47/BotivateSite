@@ -10,6 +10,7 @@ import {
   uploadAttachment,
 } from "../../../services/schemaApi";
 import { safeToISO } from "../../../utils/dateFormatters";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const emptyFormData = {
   date: new Date().toISOString().split("T")[0],
@@ -260,7 +261,7 @@ export default function AssignTaskForm({
           );
           return {
             ...task,
-            systemName: value,
+            systemName: match ? match.name : value,
             systemId: match ? String(match.id) : "",
           };
         }
@@ -298,18 +299,35 @@ export default function AssignTaskForm({
   const resetForm = () => {
     setFormData({ ...emptyFormData, date: new Date().toISOString().split("T")[0] });
     setAdditionalTasks([]);
-    setSystems([]);
+    if (userRole === "company" && companyData?.companyId) {
+      fetchSystemsForCompany(companyData.companyId);
+    } else {
+      setSystems([]);
+    }
   };
 
-  // New System tickets: the typed system is added to the company's systems table
-  const resolveNewSystem = async (typeOfWork, companyId, systemId, systemName) => {
-    if (systemId || !String(typeOfWork || "").startsWith("New System")) return systemId;
+  // When a typed System Name does not exist in the company's dropdown list,
+  // create a new system record for that company using details from the form.
+  const resolveNewSystem = async ({
+    typeOfWork,
+    companyId,
+    systemId,
+    systemName,
+    link,
+    description,
+  }) => {
+    if (systemId) return systemId;
     const name = String(systemName || "").trim();
-    if (!name) throw new Error("Enter the new system name.");
+    if (!name) return null;
+    const isExistingWork = /existing|complain|error/i.test(typeOfWork || "");
     const sys = await createSystemForCompany({
       companyId,
       name,
-      dummy: /dummy/i.test(typeOfWork),
+      dummy: /dummy/i.test(typeOfWork || ""),
+      typeOfSystem: isExistingWork ? "Existing System" : "New System",
+      statusOfSystem: isExistingWork ? "Active" : "Development",
+      link: String(link || "").trim() || null,
+      description: String(description || "").trim() || null,
     });
     return sys.id;
   };
@@ -393,21 +411,18 @@ export default function AssignTaskForm({
             throw new Error("Invalid expected date format: " + expectedRaw);
           }
 
-          const resolvedSystemId = await resolveNewSystem(
-            task.typeOfWork || formData.typeOfWork,
+          const taskTypeOfWork = task.typeOfWork || formData.typeOfWork;
+          const taskLink = task.link || formData.link || null;
+          const taskDescription = task.description || formData.description || "";
+          const resolvedSystemId = await resolveNewSystem({
+            typeOfWork: taskTypeOfWork,
             companyId,
-            toId(task.systemId || formData.systemId),
-            task.systemName || formData.systemName
-          );
-          const freeSystemName =
-            !resolvedSystemId
-              ? (task.systemName || formData.systemName || "").trim()
-              : "";
-          const baseNotes = task.notes || formData.notes || "";
-          const notesWithSystem =
-            freeSystemName
-              ? [baseNotes, `System: ${freeSystemName}`].filter(Boolean).join(" | ")
-              : baseNotes || null;
+            systemId: toId(task.systemId),
+            systemName: task.systemName,
+            link: taskLink,
+            description: taskDescription,
+          });
+          const baseNotes = (task.notes || formData.notes || "").trim();
 
           const payload = {
             given_date: givenDate,
@@ -421,14 +436,14 @@ export default function AssignTaskForm({
               return known?.name || typed;
             })(),
             company_id: companyId,
-            type_of_work: task.typeOfWork || formData.typeOfWork,
+            type_of_work: taskTypeOfWork,
             expected_date_to_close: expectedDate,
-            description_of_work: task.description || formData.description || "",
+            description_of_work: taskDescription,
             system_id: resolvedSystemId,
-            link_of_system: task.link || formData.link || null,
+            link_of_system: taskLink,
             attachment_file: attachmentUrl || null,
             priority: task.priority || formData.priority || "Medium",
-            notes: notesWithSystem,
+            notes: baseNotes || null,
             // No member assignment on create — done later in Task Table / Developer Stage.
             assigned_member_1: null,
             assigned_member_2: null,
@@ -458,12 +473,19 @@ export default function AssignTaskForm({
           
           const description =
             task.description || formData.description || "";
-          const companySystemId = await resolveNewSystem(
+          const taskLink = task.link || formData.link || null;
+          const companySystemId = await resolveNewSystem({
             typeOfWork,
             companyId,
-            toId(task.systemId || formData.systemId),
-            task.systemName || formData.systemName
-          );
+            systemId: toId(task.systemId),
+            systemName: task.systemName,
+            link: taskLink,
+            description: description
+              ? taskName
+                ? `${taskName} — ${description}`
+                : description
+              : taskName,
+          });
 
           const payload = {
             given_date: givenDate,
@@ -511,7 +533,7 @@ export default function AssignTaskForm({
       setPopup({
         show: true,
         type: "error",
-        message: "Submission failed: " + (error.message || String(error)),
+        message: friendlyError(error, "Could not submit the task. Please try again."),
       });
     } finally {
       setIsSubmitting(false);

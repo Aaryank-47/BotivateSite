@@ -39,6 +39,7 @@ import {
   CalendarCheck,
   Send,
   FileCheck2,
+  Rocket,
 } from "lucide-react";
 import {
   fetchAllUsersForAdmin,
@@ -50,6 +51,7 @@ import {
 } from "../../../services/schemaApi";
 import DataTable from "../shared/DataTable";
 import Select from "../shared/Select";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const HEADERS = ["User", "Company", "Username", "Password", "Role", "Pages", "Status", "Actions"];
 
@@ -179,6 +181,13 @@ const PAGE_META = {
     tint: "from-indigo-500/15 to-violet-500/5",
     ring: "ring-indigo-200",
     iconBg: "bg-indigo-100 text-indigo-600",
+  },
+  "autorocket-tasks": {
+    icon: Rocket,
+    blurb: "All Autorocket tasks & who did what",
+    tint: "from-orange-500/15 to-rose-500/5",
+    ring: "ring-orange-200",
+    iconBg: "bg-orange-100 text-orange-600",
   },
   "inform-customer": {
     icon: Send,
@@ -520,7 +529,7 @@ export default function UserAccess({ userRole = "superadmin" }) {
       const rows = await fetchAllUsersForAdmin();
       setUsers(rows);
     } catch (err) {
-      setError(err.message || "Failed to load users");
+      setError(friendlyError(err, "Could not load users. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -676,7 +685,7 @@ export default function UserAccess({ userRole = "superadmin" }) {
         await loadUsers();
       }
     } catch (err) {
-      setFormError(err.message || "Save failed");
+      setFormError(friendlyError(err, "Could not save. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -687,7 +696,7 @@ export default function UserAccess({ userRole = "superadmin" }) {
       await setUserActive(user.id, !user.is_active);
       await loadUsers();
     } catch (err) {
-      alert(err.message || "Failed to update status");
+      alert(friendlyError(err, "Could not update status. Please try again."));
     }
   };
 

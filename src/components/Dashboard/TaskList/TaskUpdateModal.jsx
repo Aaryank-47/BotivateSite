@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import Modal, { Field, ReadOnlyField, inputClass } from "../shared/Modal";
-import { completeTaskWithDelivery, completeTaskSimple, postponeTask, ORDER_SYSTEM_WORK_TYPES } from "../../../services/schemaApi";
+import { completeTaskWithDelivery, completeTaskSimple, postponeTask, isSystemWorkType } from "../../../services/schemaApi";
 import Select from "../shared/Select";
 import supabase from "../../../supabaseClient";
 import { requestCountsRefresh } from "../../../utils/sidebarCounts";
+import { friendlyError } from "../../../utils/friendlyError";
 
 /**
  * "Update" pop-up for a pending task.
@@ -13,8 +14,7 @@ import { requestCountsRefresh } from "../../../utils/sidebarCounts";
  */
 export default function TaskUpdateModal({ task, userId, userName, onClose, onSaved }) {
   const typeOfWork = task.typeOfWork || task.type_of_work || "";
-  const isSystemType = ORDER_SYSTEM_WORK_TYPES.includes(typeOfWork);
-  const isNewSystem = /new\s*system/i.test(typeOfWork);
+  const isSystemType = isSystemWorkType(typeOfWork);
   const isExistingSystem = /existing\s*system/i.test(typeOfWork);
   const isErrorReceived = /error\s*received/i.test(typeOfWork);
   // Error Received behaves like Existing System here: it's work on an already-delivered
@@ -62,7 +62,7 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
     setError("");
     if (!status) return setError("Select a status.");
     if (status === "Complete") {
-      if (isSystemType || isNewSystem) {
+      if (isSystemType) {
         if (!systemLink.trim()) return setError("System Link is required.");
         if (!loginId.trim()) return setError("Id is required.");
         if (!password.trim()) return setError("Pass is required.");
@@ -75,7 +75,7 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
     setSaving(true);
     try {
       if (status === "Complete") {
-        if (isSystemType || isNewSystem) {
+        if (isSystemType) {
           // Only System Actual / System Dummy / New System enter the testing pipeline:
           // Complete moves them to "In Testing" and queues an Assign Tester row.
           await completeTaskWithDelivery({
@@ -108,7 +108,7 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
       }
       await onSaved();
     } catch (e) {
-      setError(e.message || "Update failed");
+      setError(friendlyError(e, "Could not save the update. Please try again."));
       setSaving(false);
     }
   };
@@ -185,7 +185,7 @@ export default function TaskUpdateModal({ task, userId, userName, onClose, onSav
 
       {status === "Complete" && (
         <>
-          {(isSystemType || isNewSystem) && (
+          {isSystemType && (
             <>
               <Field full label="System Link" required>
                 <input

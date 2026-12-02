@@ -8,6 +8,7 @@ import { LoadingIndicator, ErrorMessage } from "../shared/StatusIndicators";
 import Modal, { Field, ReadOnlyField, inputClass } from "../shared/Modal";
 import TestingTable, { TabButton, deliveryColumns as dc, dash, reworkColumn, actionByColumns } from "../shared/TestingTable";
 import Select from "../shared/Select";
+import { friendlyError } from "../../../utils/friendlyError";
 
 function ApprovalModal({ row, userId, userName, onClose, onSaved }) {
   const [status, setStatus] = useState("");
@@ -23,7 +24,7 @@ function ApprovalModal({ row, userId, userName, onClose, onSaved }) {
       await submitApprovalResult(row, { status, remarks: remarks.trim(), byUserId: userId, byName: userName });
       await onSaved();
     } catch (e) {
-      setError(e.message || "Failed to save");
+      setError(friendlyError(e, "Could not save. Please try again."));
       setSaving(false);
     }
   };
@@ -98,7 +99,7 @@ export default function ApprovalForDelivery({ userFilterData }) {
     try {
       setRows(await fetchApprovalRows());
     } catch (e) {
-      setError(e.message || "Failed to load approvals");
+      setError(friendlyError(e, "Could not load approvals. Please try again."));
     } finally {
       setLoading(false);
     }

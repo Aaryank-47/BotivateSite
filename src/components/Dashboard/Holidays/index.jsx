@@ -28,6 +28,7 @@ import {
 import { formatDateKey, isSunday, toDateOnly } from "../../../utils/workingDays";
 import DataTable from "../shared/DataTable";
 import Select from "../shared/Select";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const emptyForm = {
   holiday_date: "",
@@ -96,7 +97,7 @@ export default function HolidaysPage({ userRole, userFilterData }) {
       setHolidays(rows);
     } catch (err) {
       console.error(err);
-      setError(err.message || "Failed to load holidays");
+      setError(friendlyError(err, "Could not load holidays. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -265,7 +266,7 @@ export default function HolidaysPage({ userRole, userFilterData }) {
       if (msg.toLowerCase().includes("duplicate") || msg.includes("unique")) {
         setFormError("A holiday already exists on this date.");
       } else {
-        setFormError(msg);
+        setFormError(friendlyError(err, "Could not save the holiday. Please try again."));
       }
     } finally {
       setSaving(false);
@@ -281,7 +282,7 @@ export default function HolidaysPage({ userRole, userFilterData }) {
       setDeleteConfirm(null);
       await load();
     } catch (err) {
-      showToast(err.message || "Delete failed", "error");
+      showToast(friendlyError(err, "Could not delete this. Please try again."), "error");
     } finally {
       setDeleting(false);
     }

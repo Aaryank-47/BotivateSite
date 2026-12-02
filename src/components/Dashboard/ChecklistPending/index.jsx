@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   X,
   ListChecks,
-  UserPlus,
   Phone,
   Calendar,
   Clock,
@@ -27,9 +26,9 @@ import {
   fetchMISOccurrences,
   updateMISTaskStatus,
 } from "../../../services/schemaApi";
-import { useDelegationTasks } from "../DelegationTasks";
 import DataTable from "../shared/DataTable";
 import { getMisTaskCycleInfo } from "../../../utils/misTaskSchedule";
+import { friendlyError } from "../../../utils/friendlyError";
 
 function formatDate(value) {
   if (!value) return "—";
@@ -141,7 +140,7 @@ function ChecklistUpdateModal({ task, onClose, onDone }) {
       onDone?.();
       onClose();
     } catch (e) {
-      setError(e?.message || "Update failed");
+      setError(friendlyError(e, "Could not save the update. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -325,7 +324,7 @@ function WeeklyUpdateModal({ task, onClose, onDone, onEscalate }) {
       onDone?.();
       onClose();
     } catch (e) {
-      setError(e?.message || "Update failed");
+      setError(friendlyError(e, "Could not save the update. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -1515,7 +1514,7 @@ function MISUpdateModal({ task, currentUserId, onClose, onDone }) {
       onClose();
     } catch (err) {
       console.error("Error updating MIS task:", err);
-      setError(err?.message || "Failed to update MIS task");
+      setError(friendlyError(err, "Could not update MIS task. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -2027,7 +2026,6 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
 /* ── Main Pending shell ─────────────────────────────────────────────────── */
 const TABS = [
   { id: "checklist", label: "Checklist", icon: ListChecks },
-  { id: "delegation", label: "Delegation", icon: UserPlus },
   { id: "weekly-calls", label: "Weekly Calls", icon: Phone },
   { id: "mis-tasks", label: "MIS Tasks", icon: ClipboardList },
 ];
@@ -2055,7 +2053,6 @@ export default function ChecklistPending({
     companyData,
     onEscalate: handleEscalate,
   });
-  const delegation = useDelegationTasks({ userRole, user, userFilterData });
   const misTasks = useMISTasksPanel({ userRole, user, userFilterData });
 
   return (
@@ -2093,7 +2090,6 @@ export default function ChecklistPending({
           })}
         </div>
         {tab === "checklist" && checklist.header}
-        {tab === "delegation" && delegation.header}
         {tab === "weekly-calls" && weekly.header}
         {tab === "mis-tasks" && misTasks.header}
       </div>
@@ -2108,7 +2104,6 @@ export default function ChecklistPending({
           className="flex-1 min-h-0 flex flex-col"
         >
           {tab === "checklist" && checklist.body}
-          {tab === "delegation" && delegation.body}
           {tab === "weekly-calls" && weekly.body}
           {tab === "mis-tasks" && misTasks.body}
         </motion.div>

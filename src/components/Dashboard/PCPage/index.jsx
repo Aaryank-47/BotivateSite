@@ -27,6 +27,7 @@ import {
 } from "../../../services/schemaApi";
 import DataTable from "../shared/DataTable";
 import { getMisTaskCycleInfo } from "../../../utils/misTaskSchedule";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const HEADERS = [
   "Person",
@@ -288,7 +289,7 @@ function MarkCompleteModal({ item, onClose, onDone }) {
       onDone();
       onClose();
     } catch (err) {
-      setErrors({ form: err?.message || "Something went wrong." });
+      setErrors({ form: friendlyError(err, "Something went wrong. Please try again.") });
     } finally {
       setSaving(false);
     }
@@ -758,7 +759,7 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
       );
     } catch (e) {
       console.error(e);
-      setError(e?.message || "Failed to load PC tasks.");
+      setError(friendlyError(e, "Could not load PC tasks. Please try again."));
       setRows([]);
     } finally {
       setLoading(false);

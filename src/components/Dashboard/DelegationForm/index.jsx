@@ -15,12 +15,15 @@ import {
   Search,
   Mic,
   MicOff,
+  Tag,
 } from "lucide-react";
 import {
   fetchDelegationUsers,
   fetchDelegationAdminUsers,
   createDelegatedTask,
+  DELEGATION_CATEGORIES,
 } from "../../../services/schemaApi";
+import { friendlyError } from "../../../utils/friendlyError";
 
 function resolveCurrentUserId(user, userFilterData, companyData) {
   const fromProps =
@@ -63,6 +66,7 @@ export default function DelegationForm({
   const [loadingAdmins, setLoadingAdmins] = useState(true);
   const [personId, setPersonId] = useState("");
   const [assignedById, setAssignedById] = useState("");
+  const [category, setCategory] = useState("");
   const [taskDetails, setTaskDetails] = useState("");
   const [targetDate, setTargetDate] = useState("");
   const [targetTime, setTargetTime] = useState("");
@@ -151,6 +155,7 @@ export default function DelegationForm({
     const next = {};
     if (!personId) next.personId = "Select a person";
     if (!assignedById) next.assignedById = "Select who is assigning this task";
+    if (!category) next.category = "Select a category";
     if (!taskDetails.trim()) next.taskDetails = "Task details are required";
     if (!targetDate) next.targetDate = "Target date is required";
     else {
@@ -181,10 +186,12 @@ export default function DelegationForm({
         assigned_by: assignedById || currentUserId,
         target_date: targetDate,
         target_time: targetTime,
+        category,
       });
       setSuccessMsg("Task delegated successfully.");
       setPersonId("");
       setAssignedById("");
+      setCategory("");
       setTaskDetails("");
       setTargetDate("");
       setTargetTime("");
@@ -195,7 +202,7 @@ export default function DelegationForm({
     } catch (err) {
       console.error(err);
       setErrors({
-        form: err?.message || "Failed to create delegated task.",
+        form: friendlyError(err, "Could not create delegated task. Please try again."),
       });
     } finally {
       setSubmitting(false);
@@ -469,6 +476,43 @@ export default function DelegationForm({
               )}
             </div>
 
+            {/* Category */}
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-slate-700">
+                <Tag className="h-3.5 w-3.5 text-slate-400" />
+                Category <span className="text-red-500">*</span>
+              </label>
+              <div className="relative">
+                <select
+                  value={category}
+                  onChange={(e) => {
+                    setCategory(e.target.value);
+                    setErrors((prev) => ({ ...prev, category: undefined }));
+                  }}
+                  className={`w-full appearance-none rounded-xl border bg-white px-3.5 py-2.5 pr-10 text-sm outline-none transition focus:ring-2 focus:ring-indigo-500/40 ${
+                    category ? "text-slate-800" : "text-slate-400"
+                  } ${
+                    errors.category
+                      ? "border-red-300 ring-1 ring-red-100"
+                      : "border-slate-200 hover:border-slate-300 focus:border-indigo-300"
+                  }`}
+                >
+                  <option value="" disabled>
+                    Select category
+                  </option>
+                  {DELEGATION_CATEGORIES.map((c) => (
+                    <option key={c} value={c} className="text-slate-800">
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              </div>
+              {errors.category && (
+                <p className="mt-1 text-xs text-red-500">{errors.category}</p>
+              )}
+            </div>
+
             {/* Task details */}
             <div>
               <label className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-slate-700">
@@ -587,6 +631,7 @@ export default function DelegationForm({
               onClick={() => {
                 setPersonId("");
                 setAssignedById("");
+                setCategory("");
                 setTaskDetails("");
                 setTargetDate("");
                 setTargetTime("");

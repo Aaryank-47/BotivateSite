@@ -12,6 +12,7 @@ import {
   updateDepartment,
   deleteDepartment,
 } from "../../../services/schemaApi";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const inputCls =
   "w-full px-3.5 py-2.5 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-400 transition placeholder:text-gray-400";
@@ -37,7 +38,7 @@ function DeptModal({ editing, onClose, onSaved }) {
       }
       onSaved(saved);
     } catch (ex) {
-      setErr(ex.message || "Save failed.");
+      setErr(friendlyError(ex, "Could not save. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -134,7 +135,7 @@ function DeleteModal({ dept, onClose, onDeleted }) {
       await deleteDepartment(dept.id);
       onDeleted(dept.id);
     } catch (ex) {
-      alert(ex.message || "Delete failed.");
+      alert(friendlyError(ex, "Could not delete this. Please try again."));
     } finally {
       setDeleting(false);
     }
@@ -204,7 +205,7 @@ export default function Departments() {
       const rows = await fetchDepartments({ includeInactive: true });
       setDepartments(rows);
     } catch (e) {
-      showToast(e.message || "Failed to load departments.", "error");
+      showToast(friendlyError(e, "Could not load departments. Please try again."), "error");
     } finally {
       setLoading(false);
     }
@@ -237,7 +238,7 @@ export default function Departments() {
       setDepartments((prev) => prev.map((d) => (d.id === dept.id ? updated : d)));
       showToast(`Department ${updated.is_active ? "activated" : "deactivated"}.`);
     } catch (e) {
-      showToast(e.message || "Failed to update.", "error");
+      showToast(friendlyError(e, "Could not update. Please try again."), "error");
     }
   };
 

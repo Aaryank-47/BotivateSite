@@ -592,8 +592,8 @@ export default function ProfilePage({
             console.error("photo upload failed:", err);
             setPhotoMsg(
               err?.message?.includes("bucket")
-                ? "Photo bucket not set up yet. Run the staff-photos SQL migration."
-                : "Upload failed — photo kept only for this view."
+                ? "Photo upload is not set up yet. Please contact your admin."
+                : "Could not upload the photo. It is shown only on this screen for now. Please try again later."
             );
             try {
               const reader = new FileReader();

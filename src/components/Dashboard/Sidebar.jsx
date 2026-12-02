@@ -28,8 +28,10 @@ import {
   FlaskConical,
   ShieldCheck,
   Send,
+  ListTodo,
   FileCheck2,
   CalendarCheck,
+  Rocket,
 } from "lucide-react"
 
 const settingsChildIds = ["add-user", "add-company"]
@@ -59,7 +61,7 @@ const COMPANY_REQUIRED_PERMS = [
   "company-profile",
 ]
 
-const ADMIN_REQUIRED_PERMS = ["mis-tasks", "my-profile"]
+const ADMIN_REQUIRED_PERMS = ["mis-tasks", "my-profile", "autorocket-tasks"]
 
 const mergeRolePermissions = (perms, role) => {
   if (role === "company") {
@@ -126,7 +128,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "ai-helper": "AI System Consultant",
       "reports": "Reports",
       "delegation": "Delegation",
-      "delegation-form": "Delegation Form",
+      "delegation-form": "Assign Delegation",
       "delegation-tasks": "Delegation Tasks",
       "checklist-assign": "Assign Task",
       "checklist-pending": "Pending Task",
@@ -141,7 +143,8 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "company-tasks": "My Tasks",
       "company-profile": "Company Profile",
       "system-approvals": "New System Approval",
-      "my-profile": "My Profile"
+      "my-profile": "My Profile",
+      "autorocket-tasks": "Autorocket Tasks"
     }
 
     return defaultLabels[tabId] || "Unknown"
@@ -167,6 +170,8 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     { id: "system-approvals", label: getTabLabel("system-approvals", userRole), icon: FileCheck2, key: "system-approvals" },
     { id: "checklist-assign", label: getTabLabel("checklist-assign", userRole), icon: UserPlus, key: "checklist-assign" },
     { id: "checklist-pending", label: getTabLabel("checklist-pending", userRole), icon: ClipboardList, key: "checklist-pending" },
+    { id: "delegation-form", label: getTabLabel("delegation-form", userRole), icon: Send, key: "delegation-form" },
+    { id: "delegation-tasks", label: getTabLabel("delegation-tasks", userRole), icon: ListTodo, key: "delegation-tasks" },
     { id: "troubleshoot", label: getTabLabel("troubleshoot", userRole), icon: Settings, key: "troubleshoot" },
     { id: "ai-helper", label: getTabLabel("ai-helper", userRole), icon: Bot, key: "ai-helper" },
     { id: "reports", label: getTabLabel("reports", userRole), icon: BarChart3, key: "reports" },
@@ -175,6 +180,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     { id: "add-company", label: getTabLabel("add-company", userRole), icon: Building2, key: "add-company" },
     { id: "order-list", label: getTabLabel("order-list", userRole), icon: Package, key: "order-list" },
     { id: "mis-tasks", label: getTabLabel("mis-tasks", userRole), icon: ClipboardList, key: "mis-tasks" },
+    { id: "autorocket-tasks", label: getTabLabel("autorocket-tasks", userRole), icon: Rocket, key: "autorocket-tasks" },
     { id: "meeting", label: getTabLabel("meeting", userRole), icon: CalendarCheck, key: "meeting" },
     // company accounts only: their own systems page (click a system to see its tasks)
     ...((userRole || "").toLowerCase() === "company"
@@ -253,7 +259,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
         "assign-tester", "tester", "approval-delivery", "order-list", "meeting", "holidays",
       ],
       employee: [
-        "dashboard", "assign-task", "pending-tasks", "completed-tasks", "troubleshoot", "checklist-pending", "tester", "ai-helper", "meeting",
+        "dashboard", "assign-task", "pending-tasks", "completed-tasks", "troubleshoot", "checklist-pending", "delegation-tasks", "tester", "ai-helper", "meeting",
       ],
       company: COMPANY_REQUIRED_PERMS,
     }
@@ -393,6 +399,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "pending-tasks",
       "completed-tasks",
       "system-approvals",
+      "autorocket-tasks",
     ]
 
     const visible = allTabs.filter((tab) => {
@@ -433,6 +440,9 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
           (pNorm === "checklistdelegation" && (tabIdNorm === "checklistassign" || tabIdNorm === "checklistpending")) ||
           (pNorm === "checklistassign" && tabIdNorm === "checklistassign") ||
           (pNorm === "checklistpending" && tabIdNorm === "checklistpending") ||
+          // Delegation tasks used to live inside Pending Task, so anyone who can
+          // open Pending Task keeps seeing their delegated tasks.
+          (pNorm === "checklistpending" && tabIdNorm === "delegationtasks") ||
           (pNorm === "settings" && (tabIdNorm === "adduser" || tabIdNorm === "addcompany"))
         )
       })
@@ -611,7 +621,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
         <div className="space-y-1">
           {(() => {
             // New Checklist & Delegation group (primary)
-            const checklistChildIds = ["checklist-assign", "checklist-pending"]
+            const checklistChildIds = ["checklist-assign", "checklist-pending", "delegation-form", "delegation-tasks"]
             const legacyDelegationIds = []
             const allChecklistIds = [...checklistChildIds]
             const orderChildIds = isCompanyRole

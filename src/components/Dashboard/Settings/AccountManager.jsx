@@ -22,6 +22,7 @@ import {
   deleteDepartment,
   fetchOrders,
 } from "../../../services/schemaApi";
+import { friendlyError } from "../../../utils/friendlyError";
 
 // ---- default sidebar access per role --------------------------------------
 const DEFAULT_PERMISSIONS = {
@@ -32,6 +33,7 @@ const DEFAULT_PERMISSIONS = {
     "completed-tasks": true,
     troubleshoot: true,
     "checklist-pending": true,
+    "delegation-tasks": true,
     tester: true,
     "ai-helper": true,
     meeting: true,
@@ -447,13 +449,10 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
         mode === "create" ? await createAccount(payload) : await updateAccount(editingId, payload);
       onSaved(saved, mode);
     } catch (err) {
-      const m = String(err?.message || "");
       setError(
         err?.code === "23505"
-          ? "That username already exists."
-          : /column .* does not exist|schema cache/i.test(m)
-          ? "Database is missing the new columns. Run migration_user_company_details.sql first."
-          : m || "Save failed."
+          ? "That username already exists. Please choose a different username."
+          : friendlyError(err, "Could not save. Please try again.")
       );
     } finally {
       setSaving(false);
@@ -634,7 +633,7 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                                     setAddingDept(false);
                                     setDeptDropOpen(false);
                                   } catch (ex) {
-                                    alert(ex.message || "Failed to add department.");
+                                    alert(friendlyError(ex, "Could not add department. Please try again."));
                                   } finally {
                                     setSavingDept(false);
                                   }
@@ -952,7 +951,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
         setOrdersByCompany(byCompany);
       }
     } catch (e) {
-      setError(e.message || "Failed to load.");
+      setError(friendlyError(e, "Could not load. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -1028,7 +1027,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
       await setUserActive(u.id, !u.is_active);
       setRows((prev) => prev.map((r) => (r.id === u.id ? { ...r, is_active: !u.is_active } : r)));
     } catch (e) {
-      alert(e.message || "Failed to update status");
+      alert(friendlyError(e, "Could not update status. Please try again."));
     }
   };
 
@@ -1171,7 +1170,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
                                 if (deptFilter === name) setDeptFilter("all");
                                 setToast(`"${name}" deleted.`);
                               } catch (ex) {
-                                setToast(ex.message || "Delete failed.");
+                                setToast(friendlyError(ex, "Could not delete this. Please try again."));
                               } finally {
                                 setDeletingDeptId(null);
                               }
@@ -1228,7 +1227,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
                             setDeptDropOpen(false);
                             setToast(`"${saved.name}" added.`);
                           } catch (ex) {
-                            setToast(ex.message || "Failed to add department.");
+                            setToast(friendlyError(ex, "Could not add department. Please try again."));
                           } finally {
                             setSavingFilterDept(false);
                           }

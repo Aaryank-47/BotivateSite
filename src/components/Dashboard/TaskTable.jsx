@@ -24,6 +24,7 @@ import {
   postedByName,
 } from "../../services/schemaApi";
 import Select from "./shared/Select";
+import { friendlyError } from "../../utils/friendlyError";
 
 const PRIORITY_COLORS = {
   High: "bg-red-100 text-red-800",
@@ -92,7 +93,7 @@ export default function EmployeeTasksTable({
       setDrafts({});
     } catch (err) {
       console.error("Error loading employee tasks:", err);
-      setError(err.message);
+      setError(friendlyError(err, "Could not load the tasks. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -394,7 +395,7 @@ export default function EmployeeTasksTable({
       await loadTasks();
       if (onRefreshStats) onRefreshStats();
     } catch (err) {
-      alert("Failed to submit assignments: " + (err.message || err));
+      alert(friendlyError(err, "Could not submit the assignments. Please try again."));
     } finally {
       setSubmitting(false);
     }
@@ -413,7 +414,7 @@ export default function EmployeeTasksTable({
       );
       if (onRefreshStats) onRefreshStats();
     } catch (err) {
-      alert("Failed to update status: " + (err.message || err));
+      alert(friendlyError(err, "Could not update the status. Please try again."));
     } finally {
       setStatusUpdatingId(null);
     }

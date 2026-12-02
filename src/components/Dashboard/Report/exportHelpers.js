@@ -333,7 +333,7 @@ export const exportToPDF = (stats, reportsData, dateRange, filteredData) => {
     doc.save(`reports-${new Date().toISOString().split("T")[0]}.pdf`)
   } catch (err) {
     console.error("Export PDF failed:", err)
-    window.alert(`PDF export failed: ${err?.message || err}. Check browser console for details.`)
+    window.alert("Could not create the PDF. Please try again.")
   }
 }
 
@@ -486,7 +486,7 @@ export const exportCompanyDistributionPDF = (stats, reportsData, dateRange) => {
     doc.save(`company-distribution-${new Date().toISOString().split("T")[0]}.pdf`)
   } catch (err) {
     console.error("Company PDF export failed:", err)
-    window.alert(`PDF export failed: ${err?.message || err}. Check browser console for details.`)
+    window.alert("Could not create the PDF. Please try again.")
   }
 }
 

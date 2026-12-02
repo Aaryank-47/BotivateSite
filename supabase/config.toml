@@ -1,0 +1,5 @@
+[functions.whatsapp]
+verify_jwt = true
+
+[functions.whatsapp-reminders]
+verify_jwt = true

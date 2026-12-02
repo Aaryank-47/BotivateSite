@@ -1,8 +1,8 @@
-// Serverless proxy for the WhatsApp Cloud API (Vercel: /api/whatsapp).
+// Local dev proxy for the WhatsApp Cloud API (`vite dev` -> /api/whatsapp).
 // The access token lives ONLY here (process.env) and never reaches the browser.
-// Also mounted in `vite dev` via vite.config.js so local development works.
+// Production uses the Supabase Edge Function `supabase/functions/whatsapp/index.ts`.
 
-const sanitizePhone = (raw) => {
+export const sanitizePhone = (raw) => {
   let d = String(raw ?? "").replace(/\D/g, "");
   if (d.startsWith("00")) d = d.slice(2);
   if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
@@ -10,30 +10,23 @@ const sanitizePhone = (raw) => {
   return /^\d{11,15}$/.test(d) ? d : null;
 };
 
-export default async function handler(req, res) {
-  res.setHeader("Content-Type", "application/json");
-  if (req.method !== "POST") {
-    res.statusCode = 405;
-    return res.end(JSON.stringify({ ok: false, error: "Method not allowed" }));
-  }
+// Meta rejects newlines/tabs and empty values in template variables.
+export const templateBody = (...vals) => ({
+  type: "body",
+  parameters: vals.map((v) => ({
+    type: "text",
+    text: String(v ?? "").replace(/[\n\t]+/g, " ").trim().slice(0, 1000) || "-",
+  })),
+});
 
+/** Returns { ok, status, data, error }. Never throws. */
+export async function sendTemplate(to, templateName, languageCode = "en_US", components = []) {
   const { WHATSAPP_API_VERSION = "v21.0", WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN } = process.env;
   if (!WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_ACCESS_TOKEN) {
-    res.statusCode = 500;
-    return res.end(JSON.stringify({ ok: false, error: "WhatsApp env vars are not configured on the server" }));
+    return { ok: false, status: 500, data: null, error: "WhatsApp env vars are not configured on the server" };
   }
 
-  // Body may already be parsed (Vercel) or need manual reading (vite middleware).
-  let body = req.body;
-  if (!body || typeof body !== "object") {
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
-    try { body = JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch { body = {}; }
-  }
-
-  let { to, templateName, languageCode = "en", components = [] } = body;
-  // TESTING ONLY: until the real *_v1 templates are approved in Meta, route every send through an
-  // approved no-variable template (e.g. hello_world / en_US) so the whole pipeline can be verified.
+  // TESTING ONLY: route every send through an approved no-variable template (e.g. hello_world).
   if (process.env.WHATSAPP_TEST_TEMPLATE) {
     console.warn(`[WhatsApp] TEST MODE: "${templateName}" sent as "${process.env.WHATSAPP_TEST_TEMPLATE}"`);
     templateName = process.env.WHATSAPP_TEST_TEMPLATE;
@@ -42,8 +35,7 @@ export default async function handler(req, res) {
   }
   const phone = sanitizePhone(to);
   if (!phone || !templateName) {
-    res.statusCode = 400;
-    return res.end(JSON.stringify({ ok: false, error: !phone ? "Invalid phone number" : "templateName is required" }));
+    return { ok: false, status: 400, data: null, error: !phone ? "Invalid phone number" : "templateName is required" };
   }
 
   try {
@@ -62,10 +54,29 @@ export default async function handler(req, res) {
       }
     );
     const data = await r.json().catch(() => ({}));
-    res.statusCode = r.ok ? 200 : r.status;
-    return res.end(JSON.stringify({ ok: r.ok, data }));
+    return { ok: r.ok, status: r.ok ? 200 : r.status, data, error: r.ok ? null : data?.error?.message || `HTTP ${r.status}` };
   } catch (e) {
-    res.statusCode = 502;
-    return res.end(JSON.stringify({ ok: false, error: `Upstream request failed: ${e.message}` }));
+    return { ok: false, status: 502, data: null, error: `Upstream request failed: ${e.message}` };
   }
+}
+
+export default async function handler(req, res) {
+  res.setHeader("Content-Type", "application/json");
+  if (req.method !== "POST") {
+    res.statusCode = 405;
+    return res.end(JSON.stringify({ ok: false, error: "Method not allowed" }));
+  }
+
+  // Body may already be parsed (Vercel) or need manual reading (vite middleware).
+  let body = req.body;
+  if (!body || typeof body !== "object") {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    try { body = JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch { body = {}; }
+  }
+
+  const { to, templateName, languageCode = "en_US", components = [] } = body;
+  const r = await sendTemplate(to, templateName, languageCode, components);
+  res.statusCode = r.ok ? 200 : r.status;
+  return res.end(JSON.stringify(r.ok || r.data ? { ok: r.ok, data: r.data } : { ok: false, error: r.error }));
 }

@@ -17,6 +17,7 @@ import TaskTable from "./TaskTable";
 import TaskUpdateModal from "./TaskUpdateModal";
 import BulkCompleteModal from "./BulkCompleteModal";
 import Select from "../shared/Select";
+import { friendlyError } from "../../../utils/friendlyError";
 
 export default function TaskList({
     type = "all",
@@ -352,7 +353,7 @@ export default function TaskList({
             );
         } catch (err) {
             console.error("Error fetching tasks:", err);
-            setError(err.message);
+            setError(friendlyError(err, "Could not load the tasks. Please try again."));
         } finally {
             setLoading(false);
         }
@@ -424,7 +425,7 @@ export default function TaskList({
             await runPageLoad(viewTypes, 0, nextSize);
         } catch (err) {
             console.error("Error loading tasks page:", err);
-            setBulkError(err?.message || "Failed to load tasks for the selected page size.");
+            setBulkError(friendlyError(err, "Could not load tasks for the selected page size. Please try again."));
         } finally {
             setPageLoading(false);
         }
@@ -675,7 +676,7 @@ export default function TaskList({
             await fetchTasks("both");
             if (typeof onRefreshStats === "function") onRefreshStats();
         } catch (e) {
-            alert(e.message || "Forward failed");
+            alert(friendlyError(e, "Could not forward the task. Please try again."));
         } finally {
             setForwardingId(null);
         }

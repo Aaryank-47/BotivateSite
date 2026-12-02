@@ -12,6 +12,7 @@ import { LoadingIndicator, ErrorMessage } from "../shared/StatusIndicators";
 import Modal, { Field, inputClass } from "../shared/Modal";
 import Select from "../shared/Select";
 import TestingTable, { TabButton, dash } from "../shared/TestingTable";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const companyOf = (r) => r.company?.company_name || r.company?.name || "—";
 
@@ -29,7 +30,7 @@ function DecisionModal({ req, mode, onClose, onDone, approverId }) {
       await fn(req, { approverId, remarks: remarks.trim() });
       await onDone(approving ? `“${req.system_name}” approved and added to ${companyOf(req)}.` : "Request rejected.");
     } catch (e) {
-      setError(e?.message || "Something went wrong.");
+      setError(friendlyError(e, "Something went wrong. Please try again."));
       setSaving(false);
     }
   };
@@ -103,7 +104,7 @@ export default function SystemApprovals({ userFilterData, userRole, companyData 
     try {
       setRows(await fetchSystemRequests());
     } catch (e) {
-      setError(e?.message || "Failed to load requests");
+      setError(friendlyError(e, "Could not load requests. Please try again."));
     } finally {
       setLoading(false);
     }

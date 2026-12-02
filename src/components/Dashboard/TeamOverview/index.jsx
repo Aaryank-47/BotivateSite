@@ -39,6 +39,7 @@ import {
 import supabase from "../../../supabaseClient";
 import DataTable from "../shared/DataTable";
 import Select from "../shared/Select";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const ROSTER_HEADERS = [
   "Member",
@@ -479,7 +480,7 @@ function MemberTasksModal({
         setWeeklyCalls([]);
       }
     } catch (e) {
-      setError(e.message || "Failed to load tasks");
+      setError(friendlyError(e, "Could not load tasks. Please try again."));
       setTasks([]);
       setDelegatedTasks([]);
       setChecklistTasks([]);
@@ -518,7 +519,7 @@ function MemberTasksModal({
       await loadTasks();
       if (typeof onAfterChange === "function") onAfterChange();
     } catch (e) {
-      alert(e.message || "Forward failed");
+      alert(friendlyError(e, "Could not forward the task. Please try again."));
     } finally {
       setForwardingId(null);
     }
@@ -561,7 +562,7 @@ function MemberTasksModal({
       await loadTasks();
       if (typeof onAfterChange === "function") onAfterChange();
     } catch (e) {
-      alert(e.message || "Reassign failed");
+      alert(friendlyError(e, "Could not reassign the task. Please try again."));
     } finally {
       setReassigningId(null);
     }
@@ -1947,7 +1948,7 @@ function MemberTasksModal({
     } catch (err) {
       console.error("Export PDF failed:", err);
       window.alert(
-        `PDF export failed: ${err?.message || err}. Check browser console for details.`
+        "Could not create the PDF. Please try again."
       );
     }
   };
@@ -3757,7 +3758,7 @@ export default function TeamOverview({ userFilterData, userRole }) {
       }
       setTaskStats(stats);
     } catch (err) {
-      setError(err.message || "Failed to load team data");
+      setError(friendlyError(err, "Could not load team data. Please try again."));
     } finally {
       setLoading(false);
     }

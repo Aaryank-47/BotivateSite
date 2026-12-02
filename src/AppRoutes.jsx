@@ -1,6 +1,6 @@
 import { useState, useEffect, lazy, Suspense } from "react"
 import { Routes, Route, Navigate, useNavigate, useLocation } from "react-router-dom"
-import { getCookie, deleteCookie } from "./utils/jwt"
+import { getCookie, setCookie, deleteCookie } from "./utils/jwt"
 import LoginModal from "./site/components/LoginModal"
 import MarketingLayout from "./site/components/Layout"
 import ScrollToTop from "./site/components/ScrollToTop"
@@ -57,11 +57,14 @@ export default function AppRoutes() {
     }
   }
 
-  // Restore session from the JWT cookie on first load (no navigation, so a
-  // logged-in user can still browse the marketing site).
+  // Restore session from cookie / localStorage JWT backup (or sessionStorage) on first load.
   useEffect(() => {
     try {
-      const session = getCookie("userSession")
+      let session = getCookie("userSession")
+      if (!session || !session.role) {
+        const raw = sessionStorage.getItem("userSession")
+        if (raw) session = JSON.parse(raw)
+      }
       if (session && session.role) {
         applySession(session)
       }
@@ -117,6 +120,7 @@ export default function AppRoutes() {
     sessionStorage.removeItem("activeTab")
     sessionStorage.setItem("userSession", JSON.stringify(sessionData))
     localStorage.setItem("userData", JSON.stringify(userData))
+    setCookie("userSession", sessionData, 7)
 
     navigate("/dashboard")
   }

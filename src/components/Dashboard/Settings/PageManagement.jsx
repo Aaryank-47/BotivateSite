@@ -11,6 +11,7 @@ import {
   Lock, X,
 } from "lucide-react";
 import { fetchAccounts, updateAccount } from "../../../services/schemaApi";
+import { friendlyError } from "../../../utils/friendlyError";
 
 // Pages available to company accounts (matches sidebar COMPANY_TAB_ORDER defaults)
 const COMPANY_PAGE_KEYS = [
@@ -127,7 +128,7 @@ export default function PageManagement() {
         setKeys(resolveKeys(first));
       }
     } catch (e) {
-      setError(e.message || "Failed to load companies.");
+      setError(friendlyError(e, "Could not load companies. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -187,7 +188,7 @@ export default function PageManagement() {
       );
       setToast(`Page access saved for ${selectedCompany.company_name || selectedCompany.name}.`);
     } catch (e) {
-      setToast(`Error: ${e.message || "Save failed."}`);
+      setToast(`Error: ${friendlyError(e, "Could not save. Please try again.")}`);
     } finally {
       setSaving(false);
     }

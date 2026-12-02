@@ -17,8 +17,10 @@ import {
   completeDelegatedTask,
   extendDelegatedTask,
   fetchTeamsForHod,
+  DELEGATION_CATEGORIES,
 } from "../../../services/schemaApi";
 import DataTable from "../shared/DataTable";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const PENDING_HEADERS = [
   "Action",
@@ -26,6 +28,7 @@ const PENDING_HEADERS = [
   "Timestamp",
   "Assigned By",
   "Person",
+  "Category",
   "Task Details",
   "Target",
   "Planned",
@@ -40,6 +43,7 @@ const COMPLETED_HEADERS = [
   "Timestamp",
   "Assigned By",
   "Person",
+  "Category",
   "Task Details",
   "Target",
   "Planned",
@@ -131,7 +135,27 @@ function getDelegatedTaskTime(task) {
 
 function cleanTaskDetails(details) {
   if (!details) return "";
-  return details.replace(/\n?\[Target Time:.*?\]/g, "").trim();
+  return details
+    .replace(/\n?\[Target Time:.*?\]/g, "")
+    .replace(/\s*\[Category:.*?\]/g, "")
+    .trim();
+}
+
+// Category lives in its own column; older DBs without that column keep it as a
+// "[Category: X]" marker inside task_details (see createDelegatedTask).
+export function getDelegatedCategory(task) {
+  if (task?.category) return String(task.category);
+  const match = String(task?.task_details || "").match(/\[Category:\s*([^\]]+)\]/i);
+  return match ? match[1].trim() : "";
+}
+
+function CategoryBadge({ value }) {
+  if (!value) return <span className="text-slate-400">—</span>;
+  return (
+    <span className="inline-flex items-center rounded-full bg-violet-50 px-2 py-0.5 text-xs font-semibold text-violet-700 ring-1 ring-violet-200">
+      {value}
+    </span>
+  );
 }
 
 function formatTaskTime(timeStr) {
@@ -204,7 +228,7 @@ function UpdateModal({ task, onClose, onDone }) {
       onDone();
       onClose();
     } catch (err) {
-      setErrors({ form: err?.message || "Something went wrong." });
+      setErrors({ form: friendlyError(err, "Something went wrong. Please try again.") });
     } finally {
       setSaving(false);
     }
@@ -263,7 +287,7 @@ function UpdateModal({ task, onClose, onDone }) {
               Task
             </p>
             <p className="mt-0.5 text-sm font-semibold text-slate-800">
-              {task.task_details}
+              {cleanTaskDetails(task.task_details)}
             </p>
             <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
               <div>
@@ -443,6 +467,7 @@ export function useDelegationTasks({
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
   const [tab, setTab] = useState("pending");
   const [selectedTask, setSelectedTask] = useState(null);
   const [error, setError] = useState("");
@@ -489,7 +514,7 @@ export function useDelegationTasks({
       setTasks(rows);
     } catch (e) {
       console.error(e);
-      setError(e?.message || "Failed to load tasks.");
+      setError(friendlyError(e, "Could not load tasks. Please try again."));
       setTasks([]);
     } finally {
       setLoading(false);
@@ -518,6 +543,9 @@ export function useDelegationTasks({
 
   const list = useMemo(() => {
     let rows = tab === "completed" ? completed : pending;
+    if (categoryFilter) {
+      rows = rows.filter((t) => getDelegatedCategory(t) === categoryFilter);
+    }
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       rows = rows.filter((t) =>
@@ -530,6 +558,7 @@ export function useDelegationTasks({
           t.serial_number,
           t.remarks,
           t.status,
+          getDelegatedCategory(t),
         ]
           .map((v) => String(v || "").toLowerCase())
           .join(" ")
@@ -537,11 +566,11 @@ export function useDelegationTasks({
       );
     }
     return rows;
-  }, [tab, pending, completed, search]);
+  }, [tab, pending, completed, search, categoryFilter]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [tab, search]);
+  }, [tab, search, categoryFilter]);
 
   const totalPages = Math.max(1, Math.ceil(list.length / itemsPerPage));
   const paginated = useMemo(
@@ -578,6 +607,9 @@ export function useDelegationTasks({
           {task.assignee?.name ||
             task.assignee?.username ||
             "—"}
+        </td>
+        <td className="whitespace-nowrap px-3 py-3 text-center align-middle">
+          <CategoryBadge value={getDelegatedCategory(task)} />
         </td>
         <td className="px-3 py-3 text-center align-middle">
           <p className="whitespace-pre-line text-sm font-medium text-slate-800">
@@ -657,6 +689,11 @@ export function useDelegationTasks({
               Task #{task.serial_number || "—"}
             </span>
             <p className="text-xs font-medium text-gray-500 mt-0.5">Assigned to: {task.assignee?.name || task.assignee?.username || "—"}</p>
+            {getDelegatedCategory(task) && (
+              <div className="mt-1.5">
+                <CategoryBadge value={getDelegatedCategory(task)} />
+              </div>
+            )}
           </div>
           <button
               type="button"
@@ -749,6 +786,21 @@ export function useDelegationTasks({
           Completed ({completed.length})
         </button>
       </div>
+      <div className="relative flex-shrink-0">
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="appearance-none rounded-xl border border-slate-200 bg-white py-2 pl-3 pr-8 text-sm font-medium text-slate-600 outline-none focus:border-indigo-300 focus:ring-2 focus:ring-indigo-500/30"
+        >
+          <option value="">All categories</option>
+          {DELEGATION_CATEGORIES.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+      </div>
       <div className="relative min-w-[120px] flex-1">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
         <input
@@ -791,7 +843,7 @@ export function useDelegationTasks({
             data={paginated}
             renderRow={renderRow}
             renderCard={renderCard}
-            minWidth="min-w-[1100px]"
+            minWidth="min-w-[1200px]"
             currentPage={currentPage}
             totalPages={totalPages}
             itemsPerPage={itemsPerPage}

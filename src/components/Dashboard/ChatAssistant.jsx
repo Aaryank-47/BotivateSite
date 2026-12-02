@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback, useRef } from "react"
 import { motion } from "framer-motion"
 import { MessageCircle, X, Sparkles, Send, User, Bot, Loader2 } from "lucide-react"
+import { friendlyError } from "../../utils/friendlyError";
 
 const ChatAssistant = () => {
   // Chat states
@@ -88,14 +89,7 @@ const ChatAssistant = () => {
         timestamp: new Date().toISOString()
       }
       
-      let errorMessage;
-      if (error.message.includes("422")) {
-        errorMessage = "The server rejected the request format. Please check your FastAPI model definition."
-      } else if (error.message.includes("500")) {
-        errorMessage = "Internal server error. Check your agent.py file and model configuration."
-      } else {
-        errorMessage = `Connection error: ${error.message}. Please check: 1. Backend is running 2. Correct endpoint 3. Network connection`
-      }
+      const errorMessage = friendlyError(error, "Sorry, the assistant is not available right now. Please try again in a moment.");
       
       const aiMessage = {
         id: Date.now() + 1,

@@ -5,12 +5,10 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   ClipboardList,
   ListChecks,
-  UserPlus,
   Phone,
   ChevronRight,
 } from "lucide-react";
 import ChecklistForm from "../ChecklistForm";
-import DelegationForm from "../DelegationForm";
 import WeeklyCallsForm from "../WeeklyCallsForm";
 
 const WORK_TYPES = [
@@ -23,16 +21,6 @@ const WORK_TYPES = [
     ring: "ring-emerald-200",
     bg: "bg-emerald-50",
     text: "text-emerald-700",
-  },
-  {
-    id: "delegation",
-    label: "Delegation",
-    description: "Assign an internal one-off task to a team member",
-    icon: UserPlus,
-    gradient: "from-indigo-500 to-blue-600",
-    ring: "ring-indigo-200",
-    bg: "bg-indigo-50",
-    text: "text-indigo-700",
   },
   {
     id: "weekly-calls",
@@ -81,7 +69,7 @@ export default function ChecklistAssign({
         <label className="mb-3 block text-sm font-semibold text-slate-700">
           Type of work
         </label>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           {WORK_TYPES.map((t) => {
             const Icon = t.icon;
             const active = workType === t.id;
@@ -143,22 +131,6 @@ export default function ChecklistAssign({
             transition={{ duration: 0.25 }}
           >
             <ChecklistForm
-              userRole={userRole}
-              user={user}
-              userFilterData={userFilterData}
-              companyData={companyData}
-            />
-          </motion.div>
-        )}
-        {workType === "delegation" && (
-          <motion.div
-            key="delegation"
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.25 }}
-          >
-            <DelegationForm
               userRole={userRole}
               user={user}
               userFilterData={userFilterData}

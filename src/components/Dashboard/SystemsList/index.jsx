@@ -20,6 +20,7 @@ import { dataCache, isQuickCacheValid, fetchSupabaseDataCached } from "./cache"
 import { processSystemsData } from "./dataProcessing"
 import supabase from "../../../supabaseClient"
 import Select from "../shared/Select";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const DEFAULT_ITEMS_PER_PAGE = 50
 
@@ -143,7 +144,7 @@ export default function SystemsList({ userRole: propUserRole, companyData }) {
           fetchPagedData("completed", 0, itemsPerPage),
         ])
       } catch (err) {
-        setError(err.message)
+        setError(friendlyError(err, "Could not load the data. Please try again."))
         console.error("Error fetching FMS data:", err)
       } finally {
         setLoading(false)
@@ -237,7 +238,7 @@ export default function SystemsList({ userRole: propUserRole, companyData }) {
 
       setSystems(processedSystems)
     } catch (err) {
-      setError(err.message)
+      setError(friendlyError(err, "Could not load the systems. Please try again."))
       console.error('Error fetching systems data:', err)
     } finally {
       setLoading(false)

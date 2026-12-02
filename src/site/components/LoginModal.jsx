@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import supabase from '../../supabaseClient';
 import { setCookie } from '../../utils/jwt';
 import './LoginModal.css';
+import { friendlyError } from "../../utils/friendlyError";
 
 const parsePagination = (value) => {
   if (typeof value === 'string') {
@@ -121,7 +122,7 @@ export default function LoginModal({ isOpen, onClose, onLogin }) {
       onLogin(appRole, userRow.username, pagination, filterData, companyData, userRow.permission || {});
     } catch (err) {
       console.error('Login error:', err);
-      setError(err.message || 'Login failed. Please try again.');
+      setError(friendlyError(err, "Login failed. Please try again."));
     } finally {
       setIsLoading(false);
     }

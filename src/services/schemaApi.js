@@ -350,6 +350,31 @@ export const fetchAllTasksWithSubtasks = async (select, applyFilters = (q) => q)
   return [...main, ...subs.map(asSubtask)].sort((a, b) => b.id - a.id);
 };
 
+/**
+ * Every task (main + sub-tasks) of the Autorocket company, plus an id → user map so the
+ * page can resolve posted_by / approved_by / assigned_by to names. A company can have
+ * several login rows (e.g. a Temp@2026 duplicate), so all matching company rows are used.
+ */
+export const fetchAutorocketTasks = async () => {
+  const { data: companies, error: cErr } = await supabase
+    .from("users")
+    .select("id, name, company_name, username")
+    .eq("role", "company")
+    .or("company_name.ilike.%auto%rocket%,name.ilike.%auto%rocket%,username.ilike.%autorocket%");
+  if (cErr) throw cErr;
+  const companyIds = (companies || []).map((c) => c.id);
+  if (companyIds.length === 0) return { companies: [], tasks: [], users: {} };
+
+  const [tasks, usersRes] = await Promise.all([
+    fetchAllTasksWithSubtasks(USER_TASKS_SELECT, (q) => q.in("company_id", companyIds)),
+    supabase.from("users").select("id, name, username, role"),
+  ]);
+  if (usersRes.error) throw usersRes.error;
+  const users = {};
+  for (const u of usersRes.data || []) users[String(u.id)] = u;
+  return { companies, tasks, users };
+};
+
 /** "task_subtasks" if the id is a sub-task, else "user_tasks". */
 export const taskTableOf = async (id) => {
   const { data, error } = await supabase.from("task_subtasks").select("id").eq("id", id).maybeSingle();
@@ -697,6 +722,7 @@ export const SIDEBAR_PAGE_OPTIONS = [
   { key: "pc-page", label: "PC Page" },
   { key: "meeting", label: "Meeting (Training & SOP)" },
   { key: "holidays", label: "Holidays" },
+  { key: "autorocket-tasks", label: "Autorocket Tasks" },
   { key: "company-systems", label: "My Systems (Company)" },
   { key: "company-tasks", label: "Task Overview (Company)" },
   { key: "company-profile", label: "Company Profile" },
@@ -1101,12 +1127,31 @@ export const fetchDelegatedTasks = async () => {
   return data || [];
 };
 
+export const DELEGATION_CATEGORIES = [
+  "Autorocket",
+  "HR",
+  "Employee",
+  "Party",
+  "Service",
+  "MIS",
+  "Admin",
+  "Management",
+];
+
+const isMissingColumnError = (error, column) =>
+  !!error &&
+  (error.code === "PGRST204" ||
+    error.code === "42703" ||
+    error.message?.includes("schema cache") ||
+    (column && error.message?.includes(column)));
+
 export const createDelegatedTask = async ({
   task_details,
   assigned_to,
   assigned_by,
   target_date,
   target_time,
+  category,
 }) => {
   if (!task_details || !String(task_details).trim()) {
     throw new Error("Task details are required.");
@@ -1118,6 +1163,7 @@ export const createDelegatedTask = async ({
   // Planned date auto = target date on assign
   const planned_date = target_date;
   const timeVal = target_time ? String(target_time).trim() : null;
+  const categoryVal = category ? String(category).trim() : null;
 
   const base = {
     task_details: String(task_details).trim(),
@@ -1128,43 +1174,45 @@ export const createDelegatedTask = async ({
     status: "Pending",
   };
 
-  const withTime = {
-    ...base,
-    ...(timeVal ? { target_time: timeVal } : {}),
-  };
-
-  let { data, error } = await supabase
-    .from("delegated_tasks")
-    .insert([withTime])
-    .select()
-    .single();
-
-  if (
-    error &&
-    (error.message?.includes("target_time") ||
-      error.code === "PGRST204" ||
-      error.message?.includes("schema cache"))
-  ) {
-    // If Supabase column doesn't exist yet, preserve target_time in task_details
-    const fallbackPayload = {
+  // Try with the optional columns first; if the DB doesn't have a column yet,
+  // drop it and keep its value inside task_details as a [Tag: value] marker
+  // (DelegationTasks reads these markers back and hides them from the text).
+  let useTime = !!timeVal;
+  let useCategory = !!categoryVal;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const extraTags = [];
+    if (timeVal && !useTime) extraTags.push(`[Target Time: ${timeVal}]`);
+    if (categoryVal && !useCategory) extraTags.push(`[Category: ${categoryVal}]`);
+    const payload = {
       ...base,
-      task_details: timeVal
-        ? `${base.task_details}\n[Target Time: ${timeVal}]`
+      task_details: extraTags.length
+        ? `${base.task_details}\n${extraTags.join(" ")}`
         : base.task_details,
+      ...(useTime ? { target_time: timeVal } : {}),
+      ...(useCategory ? { category: categoryVal } : {}),
     };
-    const fallbackRes = await supabase
+
+    const { data, error } = await supabase
       .from("delegated_tasks")
-      .insert([fallbackPayload])
+      .insert([payload])
       .select()
       .single();
-    if (fallbackRes.error) throw fallbackRes.error;
-    notifyDelegation(fallbackRes.data);
-    return fallbackRes.data;
-  }
 
-  if (error) throw error;
-  notifyDelegation(data);
-  return data;
+    if (!error) {
+      notifyDelegation(data);
+      return data;
+    }
+    if (useCategory && isMissingColumnError(error, "category")) {
+      useCategory = false;
+      continue;
+    }
+    if (useTime && isMissingColumnError(error, "target_time")) {
+      useTime = false;
+      continue;
+    }
+    throw error;
+  }
+  throw new Error("Could not create delegated task.");
 };
 
 /** Complete task: sets actual_date (done), delay = actual - planned, status, remarks */
@@ -1858,7 +1906,8 @@ export const createOrder = async (payload) => {
     }
   }
 
-  if (!payload.skipNotify) notifyOrderReceived(data);
+  // Order Received WhatsApp template not yet approved by Meta — re-enable once the template is live.
+  // if (!payload.skipNotify) notifyOrderReceived(data);
   return data;
 };
 
@@ -2839,6 +2888,23 @@ const annotateTestingNos = (rows) => {
 /** Types of work that enter the Order System pipeline (Assign Tester → Approval → Inform). */
 export const ORDER_SYSTEM_WORK_TYPES = ["System Actual", "System Dummy", "New System"];
 
+/** Canonicalize a system work type string to its matching ORDER_SYSTEM_WORK_TYPES label if possible. */
+export const normalizeSystemWorkType = (typeOfWork) => {
+  const raw = (typeOfWork || "").toString().trim();
+  if (!raw) return "";
+  const normalized = raw.replace(/\s+/g, " ").toLowerCase();
+  const exact = ORDER_SYSTEM_WORK_TYPES.find((w) => w.toLowerCase() === normalized);
+  if (exact) return exact;
+  if (/system\s*actual/i.test(raw)) return "System Actual";
+  if (/system\s*dummy/i.test(raw)) return "System Dummy";
+  if (/new\s*system/i.test(raw)) return "New System";
+  return raw;
+};
+
+/** Whether a work type belongs to the testing/delivery pipeline (System Actual / System Dummy / New System). */
+export const isSystemWorkType = (typeOfWork) =>
+  ORDER_SYSTEM_WORK_TYPES.includes(normalizeSystemWorkType(typeOfWork));
+
 /**
  * Whether a task's work type can be bulk-completed straight to "Complete" without the
  * delivery form. System Actual / System Dummy / New System require manual inputs
@@ -2849,10 +2915,7 @@ export const ORDER_SYSTEM_WORK_TYPES = ["System Actual", "System Dummy", "New Sy
 export const isBulkCompletableType = (typeOfWork) => {
   const t = (typeOfWork || "").toString().trim();
   if (!t) return false;
-  const normalized = t.replace(/\s+/g, " ").toLowerCase();
-  if (ORDER_SYSTEM_WORK_TYPES.some((w) => w.toLowerCase() === normalized)) return false;
-  if (/system\s*(actual|dummy)|new\s*system/i.test(t)) return false;
-  return true;
+  return !isSystemWorkType(t);
 };
 
 export const fetchTaskTesting = async () => {
@@ -2969,6 +3032,7 @@ export const completeTaskWithDelivery = async ({
   const madeBy = madeByUserId || task.assignedMember1Id || task.assigned_member_1 || null;
   const companyId = task.companyId || task.company_id || null;
   const systemId = task.systemId || task.system_id || null;
+  const typeOfProduct = normalizeSystemWorkType(task.typeOfWork || task.type_of_work) || null;
 
   return rpc("complete_task_with_delivery", {
     p_task_id: Number(task.id),
@@ -2980,7 +3044,7 @@ export const completeTaskWithDelivery = async ({
     p_made_by: madeBy ? Number(madeBy) : null,
     p_company_id: companyId ? Number(companyId) : null,
     p_system_id: systemId ? Number(systemId) : null,
-    p_type_of_product: task.typeOfWork || task.type_of_work || null,
+    p_type_of_product: typeOfProduct,
   });
 };
 
@@ -3309,8 +3373,7 @@ export const fetchPendingCounts = async ({ userId = null, seesAll = false, withR
     .filter(Boolean)
     .map((n) => String(n).trim().toLowerCase());
 
-  // Delegated tasks feed two badges (the "Pending Task" total and the Delegation
-  // tab), so fetch them once and share the result.
+  // Delegated tasks feed the Delegation Tasks badge.
   const delegatedTasksP = fetchDelegatedTasks().catch(() => []);
   // Pending delegated tasks scoped to the logged-in member (admins see all).
   const scopedPendingDelegated = async () => {
@@ -3400,21 +3463,18 @@ export const fetchPendingCounts = async ({ userId = null, seesAll = false, withR
         if (seesAll || !userId) return true;
         return String(t.assigned_to ?? "") === String(userId);
       });
-      // "Pending Task" badge = checklist + delegation + weekly calls + MIS tasks (all pending).
-      const [pendingDelegated, misRows] = await Promise.all([
-        scopedPendingDelegated(),
-        fetchMISOccurrences({
-          userId,
-          userRole: seesAll ? "admin" : "employee",
-          skipSync: true,
-        }).catch(() => []),
-      ]);
+      // "Pending Task" badge = checklist + weekly calls + MIS tasks (all pending).
+      // Delegation has its own page and badge ("delegation-tasks").
+      const misRows = await fetchMISOccurrences({
+        userId,
+        userRole: seesAll ? "admin" : "employee",
+        skipSync: true,
+      }).catch(() => []);
       const pendingMisCount = (Array.isArray(misRows) ? misRows : []).filter(
         (t) => String(t.status || "").toLowerCase() !== "completed"
       ).length;
       counts["checklist-pending"] =
         pendingChecklist.length +
-        pendingDelegated.length +
         pendingCalls.length +
         pendingMisCount;
     } catch {
@@ -3493,25 +3553,39 @@ export const submitInformResult = async (row, opts) => {
   return childId;
 };
 
-/** New System tickets: register the typed system under the company (reuses an existing one with the same name). */
-export const createSystemForCompany = async ({ companyId, name, dummy = false, department = null, description = null }) => {
+/** Register a typed system under the company (reuses an existing one with the same name). */
+export const createSystemForCompany = async ({
+  companyId,
+  name,
+  dummy = false,
+  typeOfSystem = "New System",
+  statusOfSystem = "Development",
+  department = null,
+  description = null,
+  link = null,
+}) => {
   const clean = String(name || "").trim();
   if (!clean) throw new Error("System name is required.");
+  if (!companyId) throw new Error("Company is required.");
   const existing = (await fetchSystems(companyId)).find(
     (s) => (s.name || "").toLowerCase() === clean.toLowerCase()
   );
   if (existing) return existing;
+  const cleanLink = String(link || "").trim() || null;
+  const cleanDesc = String(description || "").trim() || null;
+  const cleanDept = String(department || "").trim() || null;
   const { data, error } = await supabase
     .from("systems")
     .insert([
       {
         company_id: Number(companyId),
         name: clean,
-        type_of_system: "New System",
-        status_of_system: "Development",
+        type_of_system: typeOfSystem || "New System",
+        status_of_system: statusOfSystem || "Development",
         environment: dummy ? "dummy" : "original",
-        department_name: department || null,
-        description: description || null,
+        department_name: cleanDept,
+        description: cleanDesc,
+        ...(cleanLink ? (dummy ? { dummy_link: cleanLink } : { website_link: cleanLink }) : {}),
       },
     ])
     .select()

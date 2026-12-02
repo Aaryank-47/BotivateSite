@@ -2,6 +2,7 @@
 import { useState, useCallback, useRef, useEffect } from "react"
 import { motion } from "framer-motion"
 import { Bot, MessageCircle, Sparkles, Send, Zap, Users, Lightbulb } from "lucide-react"
+import { friendlyError } from "../../utils/friendlyError";
 
 export default function AIHelperPage() {
   const [chatMessages, setChatMessages] = useState([
@@ -155,7 +156,7 @@ export default function AIHelperPage() {
       // Show error message to user
       const aiMessage = {
         id: Date.now() + 1,
-        text: `Sorry, I encountered an error while processing your request. Please try again.\n\nError: ${error.message}`,
+        text: friendlyError(error, "Sorry, I could not answer right now. Please try again in a moment."),
         sender: "ai",
         timestamp: new Date().toISOString(),
       }

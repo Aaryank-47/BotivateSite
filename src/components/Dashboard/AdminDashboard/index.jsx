@@ -54,6 +54,7 @@ import CompanyTasksPage from "../CompanyTasksPage";
 import SystemTasksPage from "../SystemTasksPage";
 import MeetingTrainingPage from "../Meeting";
 import MISTasksPage from "../MISTasks";
+import AutorocketTasks from "../AutorocketTasks";
 import supabase from "../../../supabaseClient";
 import OverviewContent from "./OverviewContent";
 import ProfilePage from "../ProfilePage";
@@ -314,7 +315,7 @@ export default function AdminDashboard({
 
     // Internal members (employee, hod, admin, user) must always be allowed to access
     // their personal Pending Tasks view (checklist, delegation, weekly calls, mis tasks).
-    if (activeTab === "checklist-pending") {
+    if (activeTab === "checklist-pending" || activeTab === "delegation-tasks") {
       if (role !== "company") return true;
     }
 
@@ -339,6 +340,10 @@ export default function AdminDashboard({
 
     if (activeTab === "mis-tasks") {
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["mis-tasks"];
+    }
+
+    if (activeTab === "autorocket-tasks") {
+      return role === "admin" || role === "superadmin" || !!currentPermObj?.["autorocket-tasks"];
     }
 
     if (activeTab === "my-profile") {
@@ -617,6 +622,8 @@ export default function AdminDashboard({
             setActiveTab={setActiveTab}
           />
         );
+      case "autorocket-tasks":
+        return <AutorocketTasks />;
       case "order-list":
         return <OrderList userRole={userRole} user={user} setActiveTab={setActiveTab} setSelectedCompanyId={setSelectedCompanyId} />;
       case "company-systems":

@@ -21,6 +21,7 @@ import {
 } from "../../../services/schemaApi";
 import Select from "../shared/Select";
 import ComboboxField from "./ComboboxField";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const DAYS = [
   "Monday",
@@ -315,7 +316,7 @@ export default function WeeklyCallsForm({
       setTimeout(() => setSuccessMsg(""), 4000);
     } catch (err) {
       console.error(err);
-      setErrors({ form: err?.message || "Failed to create weekly call." });
+      setErrors({ form: friendlyError(err, "Could not create weekly call. Please try again.") });
     } finally {
       setSubmitting(false);
     }

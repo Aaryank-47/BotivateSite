@@ -62,6 +62,7 @@ scratch*/
 
 # Local database, migration & ETL scripts (local only)
 *.sql
+!supabase/**/*.sql
 *.mjs
 *.cjs
 seed.js

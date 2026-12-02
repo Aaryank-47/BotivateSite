@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Modal, { Field, inputClass } from "../shared/Modal";
 import { createSystemRequest, uploadAttachment } from "../../../services/schemaApi";
+import { friendlyError } from "../../../utils/friendlyError";
 
 /**
  * Company login: "Request for new system".
@@ -39,7 +40,7 @@ export default function RequestSystemModal({ companyData, onClose, onSaved }) {
       });
       onSaved(`Request for “${form.name.trim()}” sent.`);
     } catch (e) {
-      setError(e?.message || "Could not send the request.");
+      setError(friendlyError(e, "Could not send the request. Please try again."));
       setSaving(false);
     }
   };

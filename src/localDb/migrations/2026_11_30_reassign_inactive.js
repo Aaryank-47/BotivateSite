@@ -4,6 +4,16 @@ const DB_KEY = "botivate_localdb_v1";
 export function runReassignInactiveMigration() {
   try {
     if (localStorage.getItem(FLAG) === "1") return;
+
+    // This migration only patches the localStorage-backed demo DB. When the app
+    // is connected to remote Supabase, that local copy is not the live data, so
+    // there is nothing to migrate here — mark it done instead of retrying forever.
+    const usingRemote = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY);
+    if (usingRemote) {
+      localStorage.setItem(FLAG, "1");
+      return;
+    }
+
     const raw = localStorage.getItem(DB_KEY);
     if (!raw) return;
     const db = JSON.parse(raw);
@@ -29,6 +39,9 @@ export function runReassignInactiveMigration() {
 
     if (!rudra || !dipak) {
       console.warn("[migration] Rudra/Dipak not found — skipping", { rudra, dipak });
+      // Target users don't exist in this DB, so the migration can never apply;
+      // record it as done so it doesn't re-run (and re-warn) on every page load.
+      localStorage.setItem(FLAG, "1");
       return;
     }
 

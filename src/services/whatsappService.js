@@ -1,10 +1,14 @@
 // WhatsApp notification service (Meta Cloud API, template messages).
-// Browser -> POST /api/whatsapp (server holds the token) -> graph.facebook.com
+// Production: Browser -> Supabase Edge Function `whatsapp` (token in Supabase Secrets) -> graph.facebook.com
+// Local dev:  Browser -> /api/whatsapp (Vite middleware in vite.config.js) unless VITE_USE_SUPABASE_WHATSAPP=true
 //
 // Senders NEVER throw; they return { ok, data?, error?, code? } so a WhatsApp
 // failure can't break UI/DB flows. Wrap calls in `notify(...)` to fire-and-forget.
 
-const ENDPOINT = "/api/whatsapp";
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || "").replace(/\/$/, "");
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || "";
+const USE_LOCAL_API = import.meta.env.DEV && import.meta.env.VITE_USE_SUPABASE_WHATSAPP !== "true";
+const ENDPOINT = USE_LOCAL_API ? "/api/whatsapp" : `${SUPABASE_URL}/functions/v1/whatsapp`;
 
 /** Converts local formats to E.164 digits (no '+'). Defaults to India (91). */
 export const sanitizePhone = (raw) => {
@@ -45,10 +49,20 @@ export async function sendWhatsAppTemplateMessage(recipientPhone, templateName, 
   if (!to) return fail(`Invalid phone number: "${recipientPhone}"`, "INVALID_PHONE", templateName);
   if (!templateName) return fail("Template name missing", "NO_TEMPLATE", templateName);
 
+  if (!USE_LOCAL_API && !SUPABASE_URL) {
+    return fail("WhatsApp service URL is not configured", "NO_ENDPOINT", templateName);
+  }
+
   try {
+    const headers = { "Content-Type": "application/json" };
+    if (!USE_LOCAL_API && SUPABASE_ANON_KEY) {
+      headers.apikey = SUPABASE_ANON_KEY;
+      headers.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+    }
+
     const res = await fetch(ENDPOINT, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ to, templateName, languageCode, components }),
     });
     const json = await res.json().catch(() => ({}));
@@ -81,13 +95,13 @@ export const sendOrderReceivedNotification = ({ clientPhone, clientName, typeOfW
 // Checklist task assigned -> doer
 // Template: "Hello {{1}}, {{2}} has assigned ... Task: {{3}} ... Description: {{4}} ... Scheduled Days: {{5}} ... Time: {{6}}"
 export const sendChecklistReminderNotification = ({ employeePhone, employeeName, assignedBy, taskName, details, days, dueTime }) =>
-  sendWhatsAppTemplateMessage(employeePhone, "checklist_assigned_v1", [
+  sendWhatsAppTemplateMessage(employeePhone, "new_checklist_task", [
     body(employeeName, assignedBy, taskName, details, days, dueTime),
-  ]);
+  ], "en_US");
 
 // Delegation assigned -> doer
 // Template: "Hello {{1}}, {{2}} has assigned a delegation ... Task: {{3}} ... Target Date: {{4}} ... Target Time: {{5}}"
 export const sendTaskDelegationNotification = ({ delegatedToPhone, delegatedToName, delegatedByName, taskDetails, targetDate, targetTime }) =>
-  sendWhatsAppTemplateMessage(delegatedToPhone, "task_delegated_v1", [
+  sendWhatsAppTemplateMessage(delegatedToPhone, "new_delegation_assigned", [
     body(delegatedToName, delegatedByName, taskDetails, targetDate, targetTime),
-  ]);
+  ], "en_US");

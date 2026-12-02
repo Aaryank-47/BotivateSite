@@ -30,6 +30,7 @@ import {
   firstOccurrenceOnOrAfter,
   toDateStr,
 } from "../../../utils/misTaskSchedule";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const DAY_OPTIONS = [
   "Monday",
@@ -313,7 +314,7 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
       await loadTasks();
     } catch (err) {
       console.error("Save error:", err);
-      setFormError(err?.message || "Failed to save MIS tasks.");
+      setFormError(friendlyError(err, "Could not save MIS tasks. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -357,7 +358,7 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
       await loadTasks();
     } catch (err) {
       console.error("Failed to update task:", err);
-      setEditError(err?.message || "Failed to update MIS task.");
+      setEditError(friendlyError(err, "Could not update MIS task. Please try again."));
     } finally {
       setEditSaving(false);
     }

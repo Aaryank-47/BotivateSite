@@ -13,6 +13,7 @@ import { LoadingIndicator, ErrorMessage } from "../shared/StatusIndicators";
 import Modal, { Field, ReadOnlyField, inputClass } from "../shared/Modal";
 import TestingTable, { TabButton, deliveryColumns as dc, dash } from "../shared/TestingTable";
 import Select from "../shared/Select";
+import { friendlyError } from "../../../utils/friendlyError";
 
 function AssignTesterModal({ row, testers, assignedBy, onClose, onSaved }) {
   const [expectedDate, setExpectedDate] = useState(() => new Date().toISOString().split("T")[0]);
@@ -47,7 +48,7 @@ function AssignTesterModal({ row, testers, assignedBy, onClose, onSaved }) {
       });
       await onSaved();
     } catch (e) {
-      setError(e.message || "Failed to assign tester");
+      setError(friendlyError(e, "Could not assign tester. Please try again."));
       setSaving(false);
     }
   };
@@ -182,7 +183,7 @@ export default function AssignTesterPage({ userFilterData }) {
       setRows(r);
       setTesters(m);
     } catch (e) {
-      setError(e.message || "Failed to load testing queue");
+      setError(friendlyError(e, "Could not load testing queue. Please try again."));
     } finally {
       setLoading(false);
     }

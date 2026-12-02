@@ -22,6 +22,7 @@ import {
 import Select from "../shared/Select";
 import SearchableDropdown from "../../SearchableDropdown";
 import { readQuotation } from "../../../utils/quotationParser";
+import { friendlyError } from "../../../utils/friendlyError";
 
 const PHONE_RE = /^\+?[0-9][0-9 -]{8,18}$/;
 
@@ -228,7 +229,7 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
       setFieldErrors({});
       setAutofill({ state: filled.length ? "done" : "empty", filled });
     } catch (err) {
-      setAutofill({ state: "error", message: err?.message || "Could not read this quotation." });
+      setAutofill({ state: "error", message: friendlyError(err, "Could not read this quotation. Please try again.") });
     }
   };
 
@@ -318,11 +319,12 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
             alert(`"${form.party_name.trim()}" already has a customer account, so the new login was not created.`);
           }
         } catch (e) {
-          alert("Order saved, but the customer account / systems could not be added: " + (e?.message || e));
+          alert("The order was saved, but the customer login / systems could not be created. " + friendlyError(e, "Please try adding them again."));
         }
       }
 
-      notifyOrderReceived(createdOrder);
+      // Order Received WhatsApp template not yet approved by Meta — re-enable once the template is live.
+      // notifyOrderReceived(createdOrder);
       setLogin({ username: "", password: "", phone: "", contact_person: "" });
       setSelectedMis("");
       setDone(true);
@@ -335,7 +337,7 @@ export default function OrderForm({ user, setActiveTab, modal = false, onClose, 
       if (modal) onCreated?.();
       else setTimeout(() => setActiveTab?.("order-list"), 700);
     } catch (err) {
-      setError(err?.message || "Failed to submit order");
+      setError(friendlyError(err, "Could not submit order. Please try again."));
     } finally {
       setSaving(false);
     }
