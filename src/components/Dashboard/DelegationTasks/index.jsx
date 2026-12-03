@@ -21,6 +21,8 @@ import {
 } from "../../../services/schemaApi";
 import DataTable from "../shared/DataTable";
 import { friendlyError } from "../../../utils/friendlyError";
+import { logDelegationExtend } from "../PCPage/followupsApi";
+import { resolveCurrentName } from "../PCPage/pcData";
 
 const PENDING_HEADERS = [
   "Action",
@@ -224,6 +226,12 @@ function UpdateModal({ task, onClose, onDone }) {
         await completeDelegatedTask(task.id, remarks, task.planned_date);
       } else {
         await extendDelegatedTask(task.id, extendDate, extendReason, extendTime);
+        // keep the extension in the task's follow-up history (never blocks the extend)
+        logDelegationExtend(
+          task,
+          { newDate: extendDate, newTime: extendTime, reason: extendReason },
+          { id: resolveCurrentUserId(null, null), name: resolveCurrentName(null, null) }
+        );
       }
       onDone();
       onClose();

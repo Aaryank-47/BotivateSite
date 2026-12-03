@@ -8,7 +8,15 @@ import {
   fetchChecklistTasks,
   fetchWeeklyCalls,
   fetchMISOccurrences,
+  fetchPipelineStats,
+  fetchHolidays,
 } from "../../services/schemaApi";
+import {
+  fetchMyLeaves,
+  cancelMyLeave,
+  formatLeaveDate,
+} from "../../services/leaveApi";
+import LeaveApplyModal from "./LeaveApplication/LeaveApplyModal";
 
 /* ------------------------------------------------------------------ *
  * ProfilePage — employee "Profile Page" that replaces the dashboard
@@ -44,6 +52,47 @@ function resolveCurrentUserId(user, userFilterData) {
     /* ignore */
   }
   return null;
+}
+
+/* Page-access check, mirrors the sidebar / AdminDashboard rules: admins and
+   superadmins see everything, otherwise the `permission` JSON on the user row
+   decides. A member with no explicit permissions keeps the default view. */
+function buildHasPage(role, rawPerm) {
+  const r = String(role || "").toLowerCase();
+  if (r === "admin" || r === "superadmin") return () => true;
+  let perm = rawPerm;
+  if (typeof perm === "string") {
+    try {
+      perm = JSON.parse(perm);
+    } catch {
+      perm = null;
+    }
+  }
+  if (!perm || typeof perm !== "object") return () => true;
+  if (perm.all === true) return () => true;
+  const keys = Object.keys(perm).filter((k) => perm[k] === true);
+  if (keys.length === 0) return () => true;
+  const norm = (v) => String(v).toLowerCase().replace(/[-_\s]/g, "");
+  const set = new Set(keys.map(norm));
+  return (page) => {
+    const n = norm(page);
+    if (set.has(n)) return true;
+    if (n === "pendingtasks" && (set.has("pendingtask") || set.has("checklistpending"))) return true;
+    if (n === "delegationtasks" && (set.has("delegation") || set.has("checklistpending"))) return true;
+    if (n === "checklistpending" && (set.has("checklist") || set.has("checklistdelegation") || set.has("pendingtask"))) return true;
+    return false;
+  };
+}
+
+/* Next occurrence of a holiday (recurring ones roll over to this/next year). */
+function holidayDate(h) {
+  const base = dayOf(h.holiday_date);
+  if (!base) return "";
+  if (!h.is_recurring) return base;
+  const y = new Date().getFullYear();
+  const md = base.slice(5);
+  const thisYear = `${y}-${md}`;
+  return thisYear >= todayStr ? thisYear : `${y + 1}-${md}`;
 }
 
 /* ---- small date helpers (local, no TZ surprises) ---- */
@@ -156,51 +205,82 @@ function Bar({ label, value }) {
   );
 }
 
-function SystemCard({ sys }) {
-  const d = pct(sys.done, sys.total);
-  const o = pct(sys.onTime, sys.total);
+function StepCard({ step }) {
+  const d = pct(step.done, step.total);
+  const cells = [
+    ["Total", step.total, ""],
+    step.today != null ? ["Today", step.today, ""] : ["Done", step.done, "ok"],
+    ["Pending", step.pending, ""],
+    step.overdue != null
+      ? ["Overdue", step.overdue, step.overdue > 0 ? "bad" : ""]
+      : [step.extra?.label || "Other", step.extra?.value ?? 0, ""],
+  ];
   return (
-    <article className="pp-card">
+    <div className="pp-step">
+      <div className="pp-step-head">
+        <b title={step.title}>{step.title}</b>
+        <button type="button" className="pp-open sm" onClick={step.onOpen} disabled={!step.onOpen}>
+          Open
+        </button>
+      </div>
+      <div className="pp-step-cells">
+        {cells.map(([k, v, tone]) => (
+          <div key={k} className={tone}>
+            <span>{k}</span>
+            <b>{v}</b>
+          </div>
+        ))}
+      </div>
+      <Bar label="Done %" value={d} />
+      {step.onTime != null && <Bar label="Done % on time" value={pct(step.onTime, step.total)} />}
+    </div>
+  );
+}
+
+function ModuleSection({ mod, half }) {
+  const t = mod.steps.reduce(
+    (a, s) => ({
+      total: a.total + s.total,
+      pending: a.pending + s.pending,
+      done: a.done + s.done,
+      overdue: a.overdue + (s.overdue || 0),
+      onTime: a.onTime + (s.onTime || 0),
+      timed: a.timed + (s.onTime != null ? s.total : 0),
+    }),
+    { total: 0, pending: 0, done: 0, overdue: 0, onTime: 0, timed: 0 }
+  );
+  return (
+    <article className={`pp-card pp-module ${half ? "pp-half" : "pp-wide"}`}>
       <div className="pp-chead">
-        <div className="pp-mark">{esc(sys.name[0])}</div>
+        <div className="pp-mark">{esc(mod.name[0])}</div>
         <div>
-          <h3>{sys.name}</h3>
-          <small>{sys.subtitle}</small>
+          <h3>{mod.name}</h3>
+          <small>{mod.subtitle}</small>
         </div>
       </div>
-      <div className="pp-cbody">
+      <div className="pp-cbody pp-mbody">
+       <div className="pp-msum">
         <div className="pp-stats">
-          <div className="pp-stat">
-            <span>Total task</span>
-            <b>{sys.total}</b>
-          </div>
-          <div className="pp-stat">
-            <span>Total pending</span>
-            <b>{sys.pending}</b>
-          </div>
-          <div className="pp-stat">
-            <span>Today pending</span>
-            <b>{sys.today}</b>
-          </div>
-          <div className={`pp-stat ${sys.overdue > 0 ? "bad" : ""}`}>
-            <span>Overdue pending</span>
-            <b>{sys.overdue}</b>
+          <div className="pp-stat"><span>Total</span><b>{t.total}</b></div>
+          <div className="pp-stat"><span>Done</span><b>{t.done}</b></div>
+          <div className="pp-stat"><span>Pending</span><b>{t.pending}</b></div>
+          <div className={`pp-stat ${t.overdue > 0 ? "bad" : ""}`}>
+            <span>Overdue</span><b>{t.overdue}</b>
           </div>
         </div>
         <div className="pp-rings">
-          <Ring value={d} label="Total done %" index={0} />
-          <Ring value={o} label="Total done % on time" index={1} />
+          <Ring value={pct(t.done, t.total)} label="Total done %" index={0} />
+          {t.timed > 0 && <Ring value={pct(t.onTime, t.timed)} label="Done % on time" index={1} />}
         </div>
-      </div>
-      <div className="pp-cfoot">
-        <button
-          type="button"
-          className="pp-open"
-          onClick={sys.onOpen}
-          disabled={!sys.onOpen}
-        >
-          Open module
-        </button>
+       </div>
+       <div className="pp-mright">
+        <h4 className="pp-steps-title">Pages in this module ({mod.steps.length})</h4>
+        <div className="pp-steps">
+          {mod.steps.map((s) => (
+            <StepCard key={s.key} step={s} />
+          ))}
+        </div>
+       </div>
       </div>
     </article>
   );
@@ -224,13 +304,41 @@ export default function ProfilePage({
   const isAdminRole = roleLc === "admin" || roleLc === "superadmin";
 
   const [profile, setProfile] = useState(null);
-  const [systems, setSystems] = useState([]);
+  const [modules, setModules] = useState([]);
+  const [holidays, setHolidays] = useState([]);
   const [recent, setRecent] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showPass, setShowPass] = useState(false);
   const [photo, setPhoto] = useState(SAMPLE_PHOTO);
   const [photoMsg, setPhotoMsg] = useState("");
   const fileRef = useRef(null);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [leaves, setLeaves] = useState([]);
+  const [leaveMsg, setLeaveMsg] = useState("");
+
+  const loadLeaves = async () => {
+    if (!userId) return;
+    try {
+      setLeaves(await fetchMyLeaves(userId));
+    } catch (e) {
+      setLeaves([]);
+      setLeaveMsg(e?.message || "");
+    }
+  };
+  useEffect(() => {
+    loadLeaves();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
+
+  const onCancelLeave = async (id) => {
+    if (!window.confirm("Cancel this leave application?")) return;
+    try {
+      await cancelMyLeave(id);
+      loadLeaves();
+    } catch (e) {
+      alert(e?.message || "Could not cancel.");
+    }
+  };
 
   const displayName =
     profile?.name ||
@@ -269,7 +377,7 @@ export default function ProfilePage({
         try {
           let q = supabase
             .from("users")
-            .select("id, username, password, name, role, company_name, created_at, photo_url");
+            .select("id, username, password, name, role, company_name, created_at, photo_url, permission");
           q = userId ? q.eq("id", userId) : q.eq("username", username || user?.username);
           const { data } = await q.maybeSingle();
           prof = data || null;
@@ -277,13 +385,15 @@ export default function ProfilePage({
           /* ignore */
         }
         if (!cancelled) setProfile(prof);
+        const has = buildHasPage(prof?.role || roleLc, prof?.permission);
+        const seesAll = isAdminRole || String(prof?.role || "").toLowerCase() === "admin" || String(prof?.role || "").toLowerCase() === "superadmin";
 
         /* --- task systems (each isolated so one failure doesn't blank the page) --- */
         const next = [];
         const recentItems = [];
 
         /* 1. Party System Tasks (all user_tasks + task_subtasks assigned to this member till date) */
-        try {
+        if (has("pending-tasks")) try {
           const allPartyRows = userId
             ? await fetchAllTasksWithSubtasks(
                 `id, task_no, status, given_date, expected_date_to_close, completed_at, description_of_work, type_of_work, assigned_member_1, assigned_member_2`,
@@ -303,6 +413,7 @@ export default function ProfilePage({
             isDoneFn: isPartyDone,
           });
           next.push({
+            key: "pending-tasks:Party System Tasks", module: "party", title: "Party System Tasks",
             name: "Party System Tasks",
             subtitle: "All support & system tasks assigned to you till date",
             onOpen: setActiveTab ? () => setActiveTab("pending-tasks") : null,
@@ -326,7 +437,7 @@ export default function ProfilePage({
         }
 
         /* 1b. Weekly Calls assigned to this member (all occurrences till date) */
-        try {
+        if (has("checklist-pending")) try {
           const wkAll = await fetchWeeklyCalls({ includeInactiveCompleted: true });
           const nameKeys = [
             prof?.name,
@@ -357,6 +468,7 @@ export default function ProfilePage({
             tillDateOnly: true,
           });
           next.push({
+            key: "checklist-pending:Weekly Calls", module: "cd", title: "Weekly Calls",
             name: "Weekly Calls",
             subtitle: "All customer calls assigned to you till date",
             onOpen: setActiveTab ? () => setActiveTab("checklist-pending") : null,
@@ -383,7 +495,7 @@ export default function ProfilePage({
         }
 
         /* 1c. MIS Tasks assigned to this member (all occurrences till date) */
-        try {
+        if (has("mis-tasks") || isAdminRole) try {
           const misRows = userId
             ? await fetchMISOccurrences({
                 userId,
@@ -399,6 +511,7 @@ export default function ProfilePage({
             tillDateOnly: true,
           });
           next.push({
+            key: "mis-tasks:MIS Tasks", module: "cd", title: "MIS Tasks",
             name: "MIS Tasks",
             subtitle: "All MIS reports & tasks assigned to you till date",
             onOpen: setActiveTab ? () => setActiveTab("mis-tasks") : null,
@@ -423,7 +536,7 @@ export default function ProfilePage({
         }
 
         /* 2. Checklist System (all occurrences till date) */
-        try {
+        if (has("checklist-pending")) try {
           const all = await fetchChecklistTasks({ includeInactiveCompleted: true });
           const mine = all.filter(
             (r) => String(r.assigned_to ?? "") === String(userId)
@@ -435,6 +548,7 @@ export default function ProfilePage({
             tillDateOnly: true,
           });
           next.push({
+            key: "checklist-pending:Checklist", module: "cd", title: "Checklist",
             name: "Checklist System",
             subtitle: "All checklist tasks assigned to you till date",
             onOpen: setActiveTab ? () => setActiveTab("checklist-pending") : null,
@@ -460,7 +574,7 @@ export default function ProfilePage({
         }
 
         /* 3. Delegation System (all delegated tasks till date) */
-        try {
+        if (has("delegation-tasks")) try {
           const all = await fetchDelegatedTasks();
           const mine = all.filter(
             (r) => Number(r.assigned_to) === Number(userId)
@@ -471,6 +585,7 @@ export default function ProfilePage({
             doneDateOf: (r) => r.actual_date || r.planned_date,
           });
           next.push({
+            key: "delegation-tasks:Delegation", module: "cd", title: "Delegation",
             name: "Delegation System",
             subtitle: "All tasks delegated to you till date",
             onOpen: setActiveTab ? () => setActiveTab("delegation-tasks") : null,
@@ -497,9 +612,72 @@ export default function ProfilePage({
           return a.due < b.due ? -1 : a.due > b.due ? 1 : 0;
         });
 
+        /* order pipeline pages (New System Approval → Inform to Customer, Order List) */
+        const pipelinePages = [
+          ["system-approvals", "New System Approval"],
+          ["assign-tester", "Assign Tester"],
+          ["tester", "Tester"],
+          ["approval-delivery", "Approval For Delivery"],
+          ["inform-customer", "Inform to Customer"],
+          ["order-list", "Order List"],
+        ].filter(([k]) => has(k) && (seesAll || k !== "system-approvals"));
+        let pipe = {};
+        if (pipelinePages.length) {
+          try {
+            pipe = await fetchPipelineStats({
+              userId,
+              seesAll,
+              pages: pipelinePages.map(([k]) => k),
+            });
+          } catch {
+            pipe = {};
+          }
+        }
+        const orderSteps = pipelinePages
+          .filter(([k]) => pipe[k])
+          .map(([k, title]) => ({
+            key: k,
+            title,
+            ...pipe[k],
+            onOpen: setActiveTab ? () => setActiveTab(k) : null,
+          }));
+        const stepOf = (s) => ({ ...s, onOpen: s.onOpen });
+        const mods = [
+          {
+            id: "order",
+            name: "Order System",
+            subtitle: "System approvals, testing, delivery & customer informing",
+            steps: orderSteps,
+          },
+          {
+            id: "party",
+            name: "Party System & Updation",
+            subtitle: "Support & system updation tasks assigned to you",
+            steps: next.filter((x) => x.module === "party").map(stepOf),
+          },
+          {
+            id: "cd",
+            name: "Checklist & Delegation",
+            subtitle: "Checklist, delegation, weekly calls & MIS tasks",
+            steps: next.filter((x) => x.module === "cd").map(stepOf),
+          },
+        ].filter((m) => m.steps.length > 0);
+
         if (!cancelled) {
-          setSystems(next);
+          setModules(mods);
           setRecent(recentItems.slice(0, 6));
+        }
+        try {
+          const hs = await fetchHolidays();
+          if (!cancelled)
+            setHolidays(
+              hs
+                .map((h) => ({ ...h, _d: holidayDate(h) }))
+                .filter((h) => h._d && h._d >= todayStr)
+                .sort((a, b) => (a._d < b._d ? -1 : a._d > b._d ? 1 : 0))
+            );
+        } catch {
+          if (!cancelled) setHolidays([]);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -653,14 +831,16 @@ export default function ProfilePage({
     ],
   ];
 
-  const totals = systems.reduce(
-    (a, s) => ({
-      total: a.total + s.total,
-      pending: a.pending + s.pending,
-      overdue: a.overdue + s.overdue,
-    }),
-    { total: 0, pending: 0, overdue: 0 }
-  );
+  const totals = modules
+    .flatMap((m) => m.steps)
+    .reduce(
+      (a, s) => ({
+        total: a.total + s.total,
+        pending: a.pending + s.pending,
+        overdue: a.overdue + (s.overdue || 0),
+      }),
+      { total: 0, pending: 0, overdue: 0 }
+    );
 
   return (
     <div className="pp-root">
@@ -694,6 +874,18 @@ export default function ProfilePage({
           <h1>{displayName}</h1>
           <p className="pp-role">{roleLabel}</p>
           <span className="pp-badge">Active</span>
+
+          <button
+            type="button"
+            className="pp-leave-btn"
+            onClick={() => {
+              setLeaveMsg("");
+              setLeaveOpen(true);
+            }}
+          >
+            Apply for Leave
+          </button>
+          {leaveMsg && <p className="pp-photomsg">{leaveMsg}</p>}
 
           <div className="pp-login">
             <h4>Login details</h4>
@@ -730,20 +922,28 @@ export default function ProfilePage({
           <p className="pp-sub">
             {loading
               ? "Loading your tasks…"
-              : `${systems.length} active system${
-                  systems.length === 1 ? "" : "s"
+              : `${modules.length} module${
+                  modules.length === 1 ? "" : "s"
                 } · ${totals.total} total till date · ${totals.pending} pending · ${
                   totals.overdue
                 } overdue`}
           </p>
 
           <section className="pp-grid">
-            {loading && systems.length === 0 ? (
-              <div className="pp-empty">Fetching your systems…</div>
-            ) : systems.length === 0 ? (
-              <div className="pp-empty">No task systems assigned to you yet.</div>
+            {loading && modules.length === 0 ? (
+              <div className="pp-empty">Fetching your modules…</div>
+            ) : modules.length === 0 ? (
+              <div className="pp-empty">No modules assigned to you yet.</div>
             ) : (
-              systems.map((s) => <SystemCard key={s.name} sys={s} />)
+              (() => {
+                /* small modules (<=2 pages) pair up side by side; a lone one goes full width */
+                const smallIds = modules.filter((m) => m.steps.length <= 2).map((m) => m.id);
+                const pairable = smallIds.length - (smallIds.length % 2);
+                const halfIds = new Set(smallIds.slice(0, pairable));
+                return modules.map((m) => (
+                  <ModuleSection key={m.id} mod={m} half={halfIds.has(m.id)} />
+                ));
+              })()
             )}
           </section>
 
@@ -834,8 +1034,108 @@ export default function ProfilePage({
               </div>
             </div>
           </section>
+
+          {/* ------- upcoming holidays ------- */}
+          <section className="pp-panel pp-holidays">
+            <div className="pp-panel-head">
+              <h3>Holidays</h3>
+              <span>Upcoming company holidays</span>
+            </div>
+            {holidays.length === 0 ? (
+              <div className="pp-empty-sm">No upcoming holidays.</div>
+            ) : (
+              <ul className="pp-hlist">
+                {holidays.slice(0, 12).map((h) => {
+                  const d = new Date(h._d + "T00:00:00");
+                  return (
+                    <li key={`${h.id}-${h._d}`}>
+                      <div className="pp-hdate">
+                        <b>{d.getDate()}</b>
+                        <span>{d.toLocaleDateString("en-IN", { month: "short" })}</span>
+                      </div>
+                      <div className="pp-hmain">
+                        <b>{h.name}</b>
+                        <small>
+                          {d.toLocaleDateString("en-IN", { weekday: "long", year: "numeric" })}
+                          {h.description ? ` · ${h.description}` : ""}
+                        </small>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* ------- my leave applications ------- */}
+          <section className="pp-panel pp-leaves">
+            <div className="pp-panel-head pp-leaves-head">
+              <div>
+                <h3>My leave applications</h3>
+                <span>Status of the leaves you applied for</span>
+              </div>
+              <button type="button" className="pp-leave-btn sm" onClick={() => setLeaveOpen(true)}>
+                + Apply for Leave
+              </button>
+            </div>
+            {leaves.length === 0 ? (
+              <div className="pp-empty-sm">No leave applications yet.</div>
+            ) : (
+              <div className="pp-ltable">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Dates</th>
+                      <th>Days</th>
+                      <th>Reason</th>
+                      <th>Senior</th>
+                      <th>Status</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {leaves.map((l) => (
+                      <tr key={l.id}>
+                        <td>{l.request_type}</td>
+                        <td>
+                          {formatLeaveDate(l.start_date)}
+                          {l.end_date !== l.start_date && <> → {formatLeaveDate(l.end_date)}</>}
+                        </td>
+                        <td>{Number(l.number_of_days)}</td>
+                        <td className="pp-lreason" title={l.reason}>
+                          {l.reason}
+                          {l.admin_remarks && <small>Remarks: {l.admin_remarks}</small>}
+                        </td>
+                        <td>{l.approver?.name || l.approver?.username || "—"}</td>
+                        <td>
+                          <span className={`pp-lst ${String(l.status).toLowerCase()}`}>{l.status}</span>
+                        </td>
+                        <td>
+                          {l.status === "Pending" && (
+                            <button type="button" className="pp-lcancel" onClick={() => onCancelLeave(l.id)}>
+                              Cancel
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         </main>
       </div>
+
+      {leaveOpen && (
+        <LeaveApplyModal
+          userId={userId}
+          employeeName={displayName}
+          onClose={() => setLeaveOpen(false)}
+          onSubmitted={() => loadLeaves()}
+        />
+      )}
     </div>
   );
 }
@@ -889,8 +1189,65 @@ const PP_CSS = `
 
 /* main */
 .pp-main h2{font-weight:700;font-size:1.5rem;color:var(--deep);margin:0 0 4px}
-.pp-sub{margin:0 0 20px;color:var(--mute)}
-.pp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:20px}
+.pp-sub{margin:0 0 12px;color:var(--mute)}
+.pp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.pp-grid>.pp-wide,.pp-grid>.pp-empty{grid-column:1/-1}
+.pp-half .pp-mbody{grid-template-columns:1fr!important}
+.pp-half .pp-stats{grid-template-columns:repeat(4,1fr)}
+.pp-half .pp-rings{display:none}
+.pp-half .pp-msum{flex-direction:row;align-items:center;gap:10px}
+.pp-half .pp-msum .pp-stats{flex:1}
+.pp-half .pp-msum .pp-rings{display:flex;flex:none}
+.pp-half .pp-stat{padding:5px 8px}
+.pp-half .pp-steps{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+@media (max-width:1100px){.pp-grid{grid-template-columns:1fr}}
+/* compact module layout: summary column on the left, page cards fill the rest */
+.pp-module .pp-chead{padding:10px 16px;gap:10px}
+.pp-module .pp-mark{width:34px;height:34px;font-size:.95rem}
+.pp-module .pp-chead h3{font-size:1rem}
+.pp-module .pp-chead small{font-size:.75rem}
+.pp-mbody{display:grid!important;grid-template-columns:230px minmax(0,1fr);gap:14px!important;padding:12px 16px!important;align-items:stretch}
+.pp-msum{display:flex;flex-direction:column;gap:8px}
+.pp-module .pp-stats{gap:6px}
+.pp-module .pp-stat{padding:6px 10px;border-radius:10px}
+.pp-module .pp-stat::before{display:none}
+.pp-module .pp-stat span{min-height:0;font-size:.68rem}
+.pp-module .pp-stat b{font-size:1.2rem;line-height:1.15}
+.pp-module .pp-rings{display:flex;gap:6px}
+.pp-module .pp-rcard{flex:1;padding:6px 4px;border-radius:10px;gap:2px}
+.pp-module .pp-ringbox,.pp-module .pp-ringbox svg{width:52px;height:52px}
+.pp-module .pp-ringbox b{font-size:.8rem}
+.pp-module .pp-rcard>span{font-size:.65rem;text-align:center;line-height:1.2}
+.pp-mright{min-width:0;display:flex;flex-direction:column}
+.pp-module .pp-steps-title{margin:0 0 8px;font-size:.68rem}
+.pp-module .pp-steps{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;flex:1;align-content:start}
+.pp-module .pp-step{padding:9px 10px;border-radius:12px}
+.pp-module .pp-step-head{margin-bottom:5px}
+.pp-module .pp-step-cells{margin-bottom:5px}
+.pp-module .pp-step-cells b{font-size:.9rem;line-height:1.2}
+.pp-module .pp-sb p{margin:0 0 2px;font-size:.7rem}
+.pp-module .pp-sb{margin-top:3px}
+.pp-module .pp-tr{height:5px}
+@media (max-width:900px){.pp-mbody{grid-template-columns:1fr!important}}
+.pp-steps-title{margin:18px 0 10px;font-size:.78rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.pp-steps{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:12px}
+.pp-step{border:1px solid var(--line);background:var(--soft);border-radius:14px;padding:12px}
+.pp-step-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.pp-step-head b{font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pp-open.sm{width:auto;display:inline-block;padding:3px 10px;font-size:.7rem;border-radius:8px}
+.pp-step-cells{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;text-align:center;margin-bottom:8px}
+.pp-step-cells span{display:block;font-size:.65rem;color:var(--mute)}
+.pp-step-cells b{font-size:.95rem}
+.pp-step-cells .bad b{color:var(--warn)}
+.pp-step-cells .ok b{color:#1a8f55}
+.pp-holidays{margin-top:14px}
+.pp-hlist{list-style:none;margin:0;padding:10px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:10px}
+.pp-hlist li{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:14px;padding:10px;background:var(--soft)}
+.pp-hdate{width:48px;flex:none;text-align:center;border-radius:10px;background:var(--grad);color:#fff;padding:5px 0}
+.pp-hdate b{display:block;font-size:1.1rem;line-height:1}
+.pp-hdate span{font-size:.65rem;text-transform:uppercase}
+.pp-hmain b{display:block;font-size:.85rem}
+.pp-hmain small{color:var(--mute);font-size:.72rem}
 .pp-empty{grid-column:1/-1;padding:40px;text-align:center;color:var(--mute);
   border:1px dashed var(--line);border-radius:20px;background:var(--panel)}
 
@@ -936,14 +1293,14 @@ const PP_CSS = `
 .pp-open:disabled{opacity:.55;cursor:default}
 
 /* lower section: recent tasks + quick actions */
-.pp-lower{display:grid;grid-template-columns:1.6fr 1fr;gap:20px;margin-top:20px}
+.pp-lower{align-items:start;display:grid;grid-template-columns:1.6fr 1fr;gap:14px;margin-top:14px}
 .pp-panel{border:1px solid var(--line);background:var(--panel);border-radius:20px;
   box-shadow:0 8px 28px rgba(55,90,200,.09);overflow:hidden;display:flex;flex-direction:column}
-.pp-panel-head{padding:16px 20px;border-bottom:1px solid var(--line);
+.pp-panel-head{padding:10px 16px;border-bottom:1px solid var(--line);
   background:linear-gradient(90deg,#eef2ff,#effbfe)}
-.pp-panel-head h3{margin:0;font-weight:700;font-size:1.1rem;color:var(--ink)}
+.pp-panel-head h3{margin:0;font-weight:700;font-size:1rem;color:var(--ink)}
 .pp-panel-head span{font-size:.8rem;color:var(--mute)}
-.pp-empty-sm{padding:28px 20px;text-align:center;color:var(--mute);font-size:.9rem}
+.pp-empty-sm{padding:14px 16px;text-align:center;color:var(--mute);font-size:.9rem}
 .pp-list{list-style:none;margin:0;padding:6px}
 .pp-li{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:14px;cursor:pointer;transition:background .15s}
 .pp-li:hover{background:var(--soft)}
@@ -972,6 +1329,29 @@ const PP_CSS = `
 .pp-qico.b{background:linear-gradient(135deg,#16a34a,#0b7a53)}
 .pp-qico.c{background:linear-gradient(135deg,#8b5cf6,#6d28d9)}
 .pp-qico.d{background:linear-gradient(135deg,#389cfb,#0b6f8a)}
+
+/* leave application */
+.pp-leave-btn{display:block;width:100%;margin:0 0 18px;border:0;cursor:pointer;border-radius:99px;
+  padding:10px 16px;font:600 .9rem Montserrat,system-ui,sans-serif;color:#fff;
+  background:linear-gradient(135deg,#f97316,#e11d48);box-shadow:0 6px 16px rgba(225,29,72,.22);transition:opacity .2s}
+.pp-leave-btn:hover{opacity:.9}
+.pp-leave-btn.sm{display:inline-block;width:auto;margin:0;padding:7px 14px;font-size:.8rem}
+.pp-leaves{margin-top:14px}
+.pp-leaves-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pp-ltable{overflow-x:auto}
+.pp-ltable table{width:100%;border-collapse:collapse;font-size:.85rem}
+.pp-ltable th{text-align:left;font-size:.72rem;text-transform:uppercase;color:var(--mute);font-weight:600;
+  padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+.pp-ltable td{padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+.pp-ltable td.pp-lreason{white-space:normal;max-width:260px}
+.pp-lreason small{display:block;color:var(--mute);font-size:.72rem;margin-top:2px}
+.pp-lst{font-size:.72rem;font-weight:600;border-radius:99px;padding:2px 10px}
+.pp-lst.pending{color:#8a5a00;background:#fff6e0}
+.pp-lst.approved{color:#16754a;background:#e5f8ee}
+.pp-lst.rejected{color:#b8342b;background:#ffeeec}
+.pp-lst.cancelled{color:#5d6783;background:#eef1f6}
+.pp-lcancel{font:600 .72rem Montserrat,system-ui,sans-serif;color:#b8342b;background:#fff;
+  border:1px solid #f1b8b3;border-radius:99px;padding:2px 10px;cursor:pointer}
 
 @media (max-width:1100px){.pp-lower{grid-template-columns:1fr}}
 @media (max-width:900px){

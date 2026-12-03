@@ -14,6 +14,7 @@ import {
   Users,
   X,
   Download,
+  ClipboardList,
 } from "lucide-react";
 import { fetchAutorocketTasks } from "../../../services/schemaApi";
 import { formatDate, formatDateTime } from "../../../utils/dateFormatters";
@@ -62,10 +63,20 @@ const priorityTone = (p) => {
   return "text-gray-500";
 };
 
+/** Open task that was created but never handed to anyone (no Member 1 / Member 2). */
+const isPlanning = (t) =>
+  !isDone(t.status) &&
+  !isCancelled(t.status) &&
+  !t.assigned_member_1 &&
+  !t.assigned_member_2 &&
+  !t._member1 &&
+  !t._member2;
+
 /** Status group used by the filter pills / cards (raw statuses vary: "Done", "Working", …). */
 const statusGroup = (t) => {
   if (isCancelled(t.status)) return "Cancelled";
   if (isDone(t.status)) return "Completed";
+  if (t._planning) return "Planning";
   if (isInProgress(t.status)) return "In Progress";
   return "Pending";
 };
@@ -142,7 +153,8 @@ export default function AutorocketTasks() {
 
   const tasks = useMemo(
     () =>
-      data.tasks.map((t) => ({
+      data.tasks.map((t) => {
+        const row = {
         ...t,
         _member1: t.assigned_member_1_user?.name || t.assigned_member_1_user?.username || nameOf(t.assigned_member_1),
         _member2: t.assigned_member_2_user?.name || t.assigned_member_2_user?.username || nameOf(t.assigned_member_2),
@@ -152,25 +164,31 @@ export default function AutorocketTasks() {
         _madeBy: t.is_subtask ? t.taken_from : "",
         _overdue: isOverdue(t),
         _delay: delayDays(t),
-      })),
+        };
+        row._planning = isPlanning(row);
+        return row;
+      }),
     [data.tasks, nameOf]
   );
+
+  const planningTasks = useMemo(() => tasks.filter((t) => t._planning), [tasks]);
 
   const stats = useMemo(() => {
     const live = tasks.filter((t) => !isCancelled(t.status));
     return {
       total: tasks.length,
       completed: live.filter((t) => isDone(t.status)).length,
-      inProgress: live.filter((t) => isInProgress(t.status)).length,
-      pending: live.filter((t) => !isDone(t.status) && !isInProgress(t.status)).length,
+      inProgress: live.filter((t) => !t._planning && isInProgress(t.status)).length,
+      pending: live.filter((t) => !t._planning && !isDone(t.status) && !isInProgress(t.status)).length,
+      planning: live.filter((t) => t._planning).length,
       overdue: live.filter((t) => t._overdue).length,
       subtasks: tasks.filter((t) => t.is_subtask).length,
     };
   }, [tasks]);
 
-  // Pending / In Progress / Completed always show (even at 0); Cancelled only if any exist.
+  // Planning / Pending / In Progress / Completed always show (even at 0); Cancelled only if any exist.
   const statusCounts = useMemo(() => {
-    const m = { Pending: 0, "In Progress": 0, Completed: 0, Cancelled: 0 };
+    const m = { Planning: 0, Pending: 0, "In Progress": 0, Completed: 0, Cancelled: 0 };
     for (const t of tasks) m[statusGroup(t)]++;
     return Object.entries(m).filter(([k, n]) => k !== "Cancelled" || n > 0);
   }, [tasks]);
@@ -278,6 +296,7 @@ export default function AutorocketTasks() {
     { label: "Total Tasks", value: stats.total, Icon: ListChecks, text: "text-indigo-600", bg: "bg-indigo-50", bar: "from-indigo-500 to-violet-500", filter: "All" },
     { label: "Completed", value: stats.completed, Icon: CheckCircle2, text: "text-emerald-600", bg: "bg-emerald-50", bar: "from-emerald-500 to-teal-500", filter: "Completed" },
     { label: "In Progress", value: stats.inProgress, Icon: Loader2, text: "text-sky-600", bg: "bg-sky-50", bar: "from-sky-500 to-blue-500", filter: "In Progress" },
+    { label: "Planning", value: stats.planning, Icon: ClipboardList, text: "text-fuchsia-600", bg: "bg-fuchsia-50", bar: "from-fuchsia-500 to-pink-500", filter: "Planning" },
     { label: "Pending", value: stats.pending, Icon: Clock, text: "text-amber-600", bg: "bg-amber-50", bar: "from-amber-500 to-orange-500", filter: "Pending" },
     { label: "Overdue", value: stats.overdue, Icon: AlertTriangle, text: "text-rose-600", bg: "bg-rose-50", bar: "from-rose-500 to-red-500", filter: "Overdue" },
     { label: "Sub-tasks", value: stats.subtasks, Icon: GitBranch, text: "text-violet-600", bg: "bg-violet-50", bar: "from-violet-500 to-purple-500" },
@@ -330,7 +349,7 @@ export default function AutorocketTasks() {
       )}
 
       {/* Summary cards */}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4 xl:grid-cols-7">
         {cards.map(({ label, value, Icon, text, bg, bar, filter }) => (
           <button
             key={label}
@@ -368,14 +387,18 @@ export default function AutorocketTasks() {
               onClick={() => setStatusFilter(s)}
               className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
                 statusFilter === s
-                  ? s === "Pending"
+                  ? s === "Planning"
+                    ? "bg-fuchsia-600 text-white"
+                    : s === "Pending"
                     ? "bg-amber-500 text-white"
                     : s === "Completed"
                       ? "bg-emerald-600 text-white"
                       : s === "In Progress"
                         ? "bg-sky-600 text-white"
                         : "bg-indigo-600 text-white"
-                  : s === "Pending"
+                  : s === "Planning"
+                    ? "bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100"
+                    : s === "Pending"
                     ? "bg-amber-50 text-amber-700 hover:bg-amber-100"
                     : "bg-gray-100 text-gray-600 hover:bg-gray-200"
               }`}
@@ -390,6 +413,59 @@ export default function AutorocketTasks() {
               Overdue · {stats.overdue}
             </button>
         </div>
+
+      {/* Planning tasks: created but not assigned to anyone yet */}
+      {!loading && !error && (
+        <div className="rounded-2xl border border-fuchsia-100 bg-white shadow-sm">
+          <div className="flex items-center gap-2 px-4 py-3 border-b border-fuchsia-100 bg-fuchsia-50/40 rounded-t-2xl">
+            <ClipboardList className="w-4 h-4 text-fuchsia-600" />
+            <h2 className="text-sm font-semibold text-gray-900">Planning Tasks</h2>
+            <span className="px-2 py-0.5 rounded-full bg-fuchsia-100 text-fuchsia-700 text-[11px] font-bold">{planningTasks.length}</span>
+            <span className="text-xs text-gray-400">· created but not assigned to anyone yet</span>
+          </div>
+          {planningTasks.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-gray-400">Every open task has been assigned. Nothing in planning.</p>
+          ) : (
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table className="min-w-full text-sm">
+                <thead className="bg-gray-50 text-[11px] uppercase tracking-wider text-gray-500 sticky top-0">
+                  <tr>
+                    {["Task No", "Description", "System", "Type", "Priority", "Status", "Posted By", "Created", "Expected"].map((h) => (
+                      <th key={h} className={`px-3 py-2 text-left font-semibold whitespace-nowrap ${h === "Description" ? "min-w-[340px]" : ""}`}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {planningTasks.map((t) => (
+                    <tr key={t.id} onClick={() => setSelected(t)} className="hover:bg-fuchsia-50/40 cursor-pointer align-top">
+                      <td className="px-3 py-2 font-semibold text-indigo-600 whitespace-nowrap">
+                        {t.task_no || `#${t.id}`}
+                        {t.is_subtask && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-violet-50 text-violet-600 text-[10px] font-semibold">
+                            {t.relation_type || "Sub-task"}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-gray-800 min-w-[340px] max-w-[520px]">
+                        <DescriptionCell text={t.description_of_work} />
+                      </td>
+                      <td className="px-3 py-2 text-gray-600 min-w-[140px] max-w-[220px] break-words">{t.systems?.name || "—"}</td>
+                      <td className="px-3 py-2 text-gray-600 whitespace-nowrap">{t.type_of_work || "—"}</td>
+                      <td className={`px-3 py-2 font-medium whitespace-nowrap ${priorityTone(t.priority)}`}>{t.priority || "—"}</td>
+                      <td className="px-3 py-2"><StatusPill status={t.status} /></td>
+                      <td className="px-3 py-2 text-gray-600 whitespace-nowrap">{t._madeBy || t._postedBy || "—"}</td>
+                      <td className="px-3 py-2 text-gray-600 whitespace-nowrap">{formatDate(t.created_at) || "—"}</td>
+                      <td className={`px-3 py-2 whitespace-nowrap ${t._overdue ? "text-rose-600 font-semibold" : "text-gray-600"}`}>
+                        {formatDate(t.expected_date_to_close) || "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Team work summary */}
       {userWork.length > 0 && (

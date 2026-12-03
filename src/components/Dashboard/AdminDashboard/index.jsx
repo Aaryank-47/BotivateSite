@@ -59,6 +59,7 @@ import supabase from "../../../supabaseClient";
 import OverviewContent from "./OverviewContent";
 import ProfilePage from "../ProfilePage";
 import CompanyDashboardPage from "../CompanyDashboardPage";
+import LeaveApprovals from "../LeaveApprovals";
 import {
   fetchSupabaseData,
   determineUserRole,
@@ -350,6 +351,10 @@ export default function AdminDashboard({
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["my-profile"];
     }
 
+    if (activeTab === "leave-approvals") {
+      return role === "admin" || role === "superadmin" || !!currentPermObj?.["leave-approvals"];
+    }
+
     // Company tabs: always allowed for company role
     if (role === "company") {
       const companyAllowed = [
@@ -449,6 +454,8 @@ export default function AdminDashboard({
             userRole={userRole}
           />
         );
+      case "leave-approvals":
+        return <LeaveApprovals user={user} userFilterData={userFilterData} />;
       case "overview":
         // Employee / user logins land on the staff Profile Page instead of the
         // admin-style overview dashboard.

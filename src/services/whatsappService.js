@@ -31,6 +31,11 @@ const ERROR_HINTS = {
   131026: "Recipient cannot receive WhatsApp messages",
 };
 
+export const LOGIN_URL = "https://www.botivate.in/login";
+// The approved Meta templates must contain an extra trailing {{n}} variable for the login link
+// before this can be turned on (otherwise Meta rejects with 132000). Set VITE_WHATSAPP_LOGIN_LINK=true then.
+const WITH_LOGIN_LINK = import.meta.env.VITE_WHATSAPP_LOGIN_LINK === "true";
+
 // Meta rejects newlines/tabs and empty params in template variables.
 const txt = (v) => ({
   type: "text",
@@ -96,12 +101,12 @@ export const sendOrderReceivedNotification = ({ clientPhone, clientName, typeOfW
 // Template: "Hello {{1}}, {{2}} has assigned ... Task: {{3}} ... Description: {{4}} ... Scheduled Days: {{5}} ... Time: {{6}}"
 export const sendChecklistReminderNotification = ({ employeePhone, employeeName, assignedBy, taskName, details, days, dueTime }) =>
   sendWhatsAppTemplateMessage(employeePhone, "new_checklist_task", [
-    body(employeeName, assignedBy, taskName, details, days, dueTime),
+    body(employeeName, assignedBy, taskName, details, days, dueTime, ...(WITH_LOGIN_LINK ? [LOGIN_URL] : [])),
   ], "en_US");
 
 // Delegation assigned -> doer
 // Template: "Hello {{1}}, {{2}} has assigned a delegation ... Task: {{3}} ... Target Date: {{4}} ... Target Time: {{5}}"
 export const sendTaskDelegationNotification = ({ delegatedToPhone, delegatedToName, delegatedByName, taskDetails, targetDate, targetTime }) =>
   sendWhatsAppTemplateMessage(delegatedToPhone, "new_delegation_assigned", [
-    body(delegatedToName, delegatedByName, taskDetails, targetDate, targetTime),
+    body(delegatedToName, delegatedByName, taskDetails, targetDate, targetTime, ...(WITH_LOGIN_LINK ? [LOGIN_URL] : [])),
   ], "en_US");

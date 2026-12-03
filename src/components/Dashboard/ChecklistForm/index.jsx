@@ -18,6 +18,7 @@ import {
   fetchDelegationUsers,
   createChecklistTask,
 } from "../../../services/schemaApi";
+import SystemPicker from "../shared/SystemPicker";
 import Select from "../shared/Select";
 import UserCombobox from "./UserCombobox";
 import { friendlyError } from "../../../utils/friendlyError";
@@ -90,6 +91,7 @@ export default function ChecklistForm({
   const [taskCategory, setTaskCategory] = useState("single");
   const [taskType, setTaskType] = useState("");
   const [description, setDescription] = useState("");
+  const [system, setSystem] = useState(null);
   const [taskTime, setTaskTime] = useState("");
   const [days, setDays] = useState([]);
   const [errors, setErrors] = useState({});
@@ -155,6 +157,7 @@ export default function ChecklistForm({
         task_type: taskType,
         description: description.trim(),
         task_time: taskTime,
+        system_id: system?.id ?? null,
         days,
       });
       setSuccessMsg("Checklist task assigned successfully.");
@@ -164,6 +167,7 @@ export default function ChecklistForm({
       setTaskCategory("single");
       setTaskType("");
       setDescription("");
+      setSystem(null);
       setTaskTime("");
       setDays([]);
       setErrors({});
@@ -361,6 +365,9 @@ export default function ChecklistForm({
                 <p className="mt-1 text-xs text-red-500">{errors.description}</p>
               )}
             </div>
+
+            {/* System (optional) */}
+            <SystemPicker value={system} onChange={setSystem} accent="emerald" />
 
             {/* Days multi-select & Time selection side-by-side */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 sm:items-start">

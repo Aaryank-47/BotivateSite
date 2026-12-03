@@ -94,8 +94,6 @@ export default function AssignTaskForm({
     fetchSystemsForCompany,
   } = useDropdownData(userRole, currentUserId);
 
-  console.log("TakenFromUsers : ", takenFromUsers);
-
   // Company users always post against their own company/system list.
   useEffect(() => {
     if (userRole === "company" && companyData?.companyId) {

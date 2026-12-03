@@ -47,6 +47,9 @@ const templateBody = (...vals: unknown[]) => ({
   })),
 });
 
+// Needs the approved templates to have an extra trailing {{n}} variable; enable via secret WHATSAPP_LOGIN_LINK=true.
+const LOGIN_LINK = Deno.env.get("WHATSAPP_LOGIN_LINK") === "true" ? ["https://www.botivate.in/login"] : [];
+
 interface UserRow {
   id: number;
   name?: string;
@@ -209,6 +212,7 @@ Deno.serve(async (req) => {
             t.description,
             (t.days || []).join(", "),
             t.task_time,
+            ...LOGIN_LINK,
           ),
         ]);
       }
@@ -226,6 +230,7 @@ Deno.serve(async (req) => {
             t.task_details,
             fmtDate(t.target_date),
             t.target_time,
+            ...LOGIN_LINK,
           ),
         ]);
       }

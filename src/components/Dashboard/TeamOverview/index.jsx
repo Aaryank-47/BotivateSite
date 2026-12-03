@@ -3563,7 +3563,7 @@ export default function TeamOverview({ userFilterData, userRole }) {
   const [selectedDeptId, setSelectedDeptId] = useState("all");
   const [selectedMember, setSelectedMember] = useState(null);
   // "all" | "active" | "inactive" — filters the member records by user account status
-  const [activeFilter, setActiveFilter] = useState("all");
+  const [activeFilter, setActiveFilter] = useState("active");
 
   const load = useCallback(async () => {
     if (!canView) return;

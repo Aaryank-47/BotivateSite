@@ -1152,6 +1152,7 @@ export const createDelegatedTask = async ({
   target_date,
   target_time,
   category,
+  system_id,
 }) => {
   if (!task_details || !String(task_details).trim()) {
     throw new Error("Task details are required.");
@@ -1179,7 +1180,8 @@ export const createDelegatedTask = async ({
   // (DelegationTasks reads these markers back and hides them from the text).
   let useTime = !!timeVal;
   let useCategory = !!categoryVal;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let useSystem = system_id != null && system_id !== "";
+  for (let attempt = 0; attempt < 4; attempt++) {
     const extraTags = [];
     if (timeVal && !useTime) extraTags.push(`[Target Time: ${timeVal}]`);
     if (categoryVal && !useCategory) extraTags.push(`[Category: ${categoryVal}]`);
@@ -1190,6 +1192,7 @@ export const createDelegatedTask = async ({
         : base.task_details,
       ...(useTime ? { target_time: timeVal } : {}),
       ...(useCategory ? { category: categoryVal } : {}),
+      ...(useSystem ? { system_id: Number(system_id) } : {}),
     };
 
     const { data, error } = await supabase
@@ -1201,6 +1204,11 @@ export const createDelegatedTask = async ({
     if (!error) {
       notifyDelegation(data);
       return data;
+    }
+    // system_id column comes from migration_pc_systems.sql; save without it until that runs
+    if (useSystem && isMissingColumnError(error, "system_id")) {
+      useSystem = false;
+      continue;
     }
     if (useCategory && isMissingColumnError(error, "category")) {
       useCategory = false;
@@ -1346,10 +1354,12 @@ export const createChecklistTask = async (payload) => {
     status: "Pending",
   };
 
+  const systemId = payload.system_id != null && payload.system_id !== "" ? Number(payload.system_id) : null;
   const withDateTime = {
     ...base,
     ...(taskDate ? { task_date: taskDate } : {}),
     ...(taskTime ? { task_time: taskTime } : {}),
+    ...(systemId ? { system_id: systemId } : {}),
   };
 
   let { data, error } = await supabase
@@ -1357,6 +1367,16 @@ export const createChecklistTask = async (payload) => {
     .insert([withDateTime])
     .select()
     .single();
+
+  // system_id column comes from migration_pc_systems.sql; save without it until that runs
+  if (error && systemId && isMissingColumnError(error, "system_id")) {
+    const { system_id: _drop, ...noSystem } = withDateTime;
+    ({ data, error } = await supabase
+      .from("checklist_tasks")
+      .insert([noSystem])
+      .select()
+      .single());
+  }
 
   // If Supabase reports columns don't exist yet in the schema cache,
   // fall back to saving base fields and preserving date/time in description
@@ -1651,6 +1671,28 @@ export const fetchWeeklyCalls = async ({ includeInactiveCompleted = false } = {}
     );
 
     if (!occErr && Array.isArray(occRows)) {
+      // An occurrence handed to someone else (e.g. leave task transfer) carries its own
+      // calling_person_id: show that person's name, so the original caller's name match
+      // no longer picks it up.
+      const overriddenIds = [
+        ...new Set(
+          occRows
+            .filter(
+              (o) =>
+                o.calling_person_id != null &&
+                String(o.calling_person_id) !== String(o.weekly_call?.calling_person_id ?? "")
+            )
+            .map((o) => o.calling_person_id)
+        ),
+      ];
+      let callerById = new Map();
+      if (overriddenIds.length) {
+        const { data: cu } = await supabase
+          .from("users")
+          .select("id, name, username")
+          .in("id", overriddenIds);
+        callerById = new Map((cu || []).map((u) => [String(u.id), u.name || u.username]));
+      }
       return occRows
         .filter((o) => {
           if (o.weekly_call && o.weekly_call.is_active !== false) return true;
@@ -1668,6 +1710,9 @@ export const fetchWeeklyCalls = async ({ includeInactiveCompleted = false } = {}
             occurrence_id: o.id,
             weekly_call_id: o.weekly_call_id,
             calling_person_id: o.calling_person_id ?? tpl.calling_person_id ?? null,
+            calling_person_name:
+              (o.calling_person_id != null && callerById.get(String(o.calling_person_id))) ||
+              tpl.calling_person_name,
             status: o.status || "Pending",
             has_issue: o.has_issue,
             customer_said: o.customer_said,
@@ -2479,6 +2524,10 @@ export const fetchMISOccurrences = async ({
             mis_task_id: o.mis_task_id,
             order_id: effOrderId,
             assigned_user_id: effUserId,
+            // set when this one date was handed to someone other than the template's assignee
+            _occ_reassigned:
+              o.assigned_user_id != null &&
+              String(o.assigned_user_id) !== String(tpl.assigned_user_id ?? ""),
             order,
             assigned_user,
             managed_companies,
@@ -2503,6 +2552,7 @@ export const fetchMISOccurrences = async ({
       if (!isAdmin && resolvedUserId) {
         mapped = mapped.filter((t) => {
           const matchesUser = Number(t.assigned_user_id) === resolvedUserId;
+          if (t._occ_reassigned) return matchesUser;
           const matchesOrder =
             t.order_id && userOrderIds.map(Number).includes(Number(t.order_id));
           const matchesManagerTemplate =
@@ -3537,6 +3587,98 @@ const informDeliveries = (rows) =>
       };
     })
     .filter(Boolean);
+
+/**
+ * Per-page KPI counts for the order pipeline pages (Profile Page module sections).
+ * Each entry: { total, done, pending, extra? }. A page whose query fails is left out.
+ * `seesAll` (admins) counts every tester's rows on the Tester page; members only their own.
+ */
+export const fetchPipelineStats = async ({ userId = null, seesAll = false, pages = null } = {}) => {
+  const out = {};
+  const want = (k) => !pages || pages.includes(k);
+  const lc = (v) => String(v || "").toLowerCase();
+
+  const needTesting = ["assign-tester", "tester", "approval-delivery", "inform-customer"].some(want);
+  let rows = [];
+  if (needTesting) {
+    try {
+      rows = await fetchTaskTesting();
+    } catch {
+      rows = null;
+    }
+  }
+
+  if (rows) {
+    if (want("assign-tester")) {
+      const assigned = rows.filter((r) => r.tester_id).length;
+      out["assign-tester"] = { total: rows.length, done: assigned, pending: rows.length - assigned };
+    }
+    if (want("tester")) {
+      const mine = rows.filter((r) => r.tester_id && (seesAll || String(r.tester_id) === String(userId)));
+      const done = mine.filter((r) => r.test_status === "Done").length;
+      const issue = mine.filter((r) => r.test_status === "Issue").length;
+      out.tester = {
+        total: mine.length,
+        done,
+        pending: mine.filter((r) => r.test_status === "Pending").length,
+        extra: { label: "Issues", value: issue },
+      };
+    }
+    if (want("approval-delivery")) {
+      const ready = groupDeliveries(rows).filter(testingDone).map(currentRound);
+      const done = ready.filter((d) => d.approval_status === "Done").length;
+      const pending = ready.filter((d) => d.approval_status === "Pending").length;
+      out["approval-delivery"] = {
+        total: ready.length,
+        done,
+        pending,
+        extra: { label: "Not done", value: ready.length - done - pending },
+      };
+    }
+    if (want("inform-customer")) {
+      const inf = informDeliveries(rows);
+      const done = inf.filter((d) => d.inform_status === "Done").length;
+      const pending = inf.filter((d) => d.inform_status === "Pending").length;
+      out["inform-customer"] = {
+        total: inf.length,
+        done,
+        pending,
+        extra: { label: "Not done", value: inf.length - done - pending },
+      };
+    }
+  }
+
+  if (want("system-approvals")) {
+    try {
+      const reqs = await fetchSystemRequests();
+      out["system-approvals"] = {
+        total: reqs.length,
+        done: reqs.filter((r) => lc(r.status) === "approved").length,
+        pending: reqs.filter((r) => lc(r.status) === "pending").length,
+        extra: { label: "Rejected", value: reqs.filter((r) => lc(r.status) === "rejected").length },
+      };
+    } catch {
+      /* skip */
+    }
+  }
+
+  if (want("order-list")) {
+    try {
+      const ord = await fetchOrders();
+      const done = ord.filter((o) => lc(o.status) === "completed").length;
+      const cancelled = ord.filter((o) => lc(o.status) === "cancelled").length;
+      out["order-list"] = {
+        total: ord.length,
+        done,
+        pending: ord.length - done - cancelled,
+        extra: { label: "Cancelled", value: cancelled },
+      };
+    } catch {
+      /* skip */
+    }
+  }
+  return out;
+};
 
 /** Deliveries approved (Approval For Delivery = Done) that await / had informing the customer. */
 export const fetchInformRows = async () => informDeliveries(await fetchTaskTesting());

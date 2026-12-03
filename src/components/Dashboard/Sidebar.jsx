@@ -4,6 +4,7 @@ import { motion } from "framer-motion"
 import { useState, useEffect } from "react"
 import supabase from "../../supabaseClient"
 import { fetchPendingCounts } from "../../services/schemaApi"
+import { returnLeaveTasks } from "../../services/leaveApi"
 import { subscribeCounts, countForTab, onCountsRefresh } from "../../utils/sidebarCounts"
 import { setCookie } from "../../utils/jwt"
 import {
@@ -32,9 +33,10 @@ import {
   FileCheck2,
   CalendarCheck,
   Rocket,
+  CalendarOff,
 } from "lucide-react"
 
-const settingsChildIds = ["add-user", "add-company"]
+const settingsChildIds = ["add-user", "add-company", "leave-approvals"]
 const orderChildIdsAll = ["order-list", "system-approvals", "assign-tester", "tester", "approval-delivery", "inform-customer"]
 
 // Valid pages reached only via in-app navigation / drill-down (buttons inside other
@@ -61,7 +63,7 @@ const COMPANY_REQUIRED_PERMS = [
   "company-profile",
 ]
 
-const ADMIN_REQUIRED_PERMS = ["mis-tasks", "my-profile", "autorocket-tasks"]
+const ADMIN_REQUIRED_PERMS = ["mis-tasks", "my-profile", "autorocket-tasks", "leave-approvals"]
 
 const mergeRolePermissions = (perms, role) => {
   if (role === "company") {
@@ -88,6 +90,8 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
   const [stageCounts, setPendingCounts] = useState({})
   const [pageCounts, setPageCounts] = useState({})
   useEffect(() => subscribeCounts(setPageCounts), [])
+  // fallback for the pg_cron job: hand tasks back to people whose leave has ended
+  useEffect(() => { returnLeaveTasks() }, [])
   // stage counts are fetched here; page counts are reported by the pages themselves
   const badgeFor = (id) => (id in stageCounts ? stageCounts[id] : countForTab(pageCounts, id))
 
@@ -144,7 +148,8 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "company-profile": "Company Profile",
       "system-approvals": "New System Approval",
       "my-profile": "My Profile",
-      "autorocket-tasks": "Autorocket Tasks"
+      "autorocket-tasks": "Autorocket Tasks",
+      "leave-approvals": "Leave Approvals"
     }
 
     return defaultLabels[tabId] || "Unknown"
@@ -156,6 +161,11 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     ...(((userRole || "").toLowerCase() === "admin" ||
         (userRole || "").toLowerCase() === "superadmin")
       ? [{ id: "my-profile", label: getTabLabel("my-profile", userRole), icon: User, key: "my-profile" }]
+      : []),
+    // admin / superadmin: approve leave requests + transfer the tasks of the leave period
+    ...(((userRole || "").toLowerCase() === "admin" ||
+        (userRole || "").toLowerCase() === "superadmin")
+      ? [{ id: "leave-approvals", label: getTabLabel("leave-approvals", userRole), icon: CalendarOff, key: "leave-approvals" }]
       : []),
     { id: "pc-page", label: getTabLabel("pc-page", userRole), icon: LayoutList, key: "pc-page" },
     { id: "overview", label: getTabLabel("overview", userRole), icon: BarChart3, key: "dashboard" },

@@ -26,9 +26,12 @@ export default function AppRoutes() {
   const [userFilterData, setUserFilterData] = useState(null)
   const [companyData, setCompanyData] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
-  const [isLoginOpen, setIsLoginOpen] = useState(false)
   const navigate = useNavigate()
   const { pathname } = useLocation()
+  // The login modal lives at /login so the URL reflects it (and can be shared/linked).
+  const isLoginOpen = pathname === "/login"
+  const openLogin = () => navigate("/login")
+  const closeLogin = () => navigate("/", { replace: true })
 
   // Map a decoded session payload onto React state
   const applySession = (session) => {
@@ -104,7 +107,6 @@ export default function AppRoutes() {
     setUser(userData)
     setUserFilterData(filterData ?? null)
     setCompanyData(companyInfo ?? null)
-    setIsLoginOpen(false)
 
     // Keep legacy storage in sync for any dashboard code that reads it.
     const sessionData = {
@@ -163,7 +165,7 @@ export default function AppRoutes() {
 
       <LoginModal
         isOpen={isLoginOpen}
-        onClose={() => setIsLoginOpen(false)}
+        onClose={closeLogin}
         onLogin={handleLogin}
       />
 
@@ -173,12 +175,16 @@ export default function AppRoutes() {
           <Route
             element={
               <MarketingLayout
-                onLoginClick={() => setIsLoginOpen(true)}
+                onLoginClick={openLogin}
                 user={user}
               />
             }
           >
             <Route index element={<HomePage />} />
+            <Route
+              path="/login"
+              element={user && !isLoading ? <Navigate to="/dashboard" replace /> : <HomePage />}
+            />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/services" element={<ServicesPage />} />
             <Route path="/cloud-infra" element={<CloudInfraPage />} />
@@ -204,7 +210,7 @@ export default function AppRoutes() {
                   />
                 </Suspense>
               ) : (
-                <Navigate to="/" replace />
+                <Navigate to="/login" replace />
               )
             }
           />

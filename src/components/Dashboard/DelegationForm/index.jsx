@@ -24,6 +24,7 @@ import {
   DELEGATION_CATEGORIES,
 } from "../../../services/schemaApi";
 import { friendlyError } from "../../../utils/friendlyError";
+import SystemPicker from "../shared/SystemPicker";
 
 function resolveCurrentUserId(user, userFilterData, companyData) {
   const fromProps =
@@ -67,6 +68,7 @@ export default function DelegationForm({
   const [personId, setPersonId] = useState("");
   const [assignedById, setAssignedById] = useState("");
   const [category, setCategory] = useState("");
+  const [system, setSystem] = useState(null);
   const [taskDetails, setTaskDetails] = useState("");
   const [targetDate, setTargetDate] = useState("");
   const [targetTime, setTargetTime] = useState("");
@@ -187,11 +189,13 @@ export default function DelegationForm({
         target_date: targetDate,
         target_time: targetTime,
         category,
+        system_id: system?.id ?? null,
       });
       setSuccessMsg("Task delegated successfully.");
       setPersonId("");
       setAssignedById("");
       setCategory("");
+      setSystem(null);
       setTaskDetails("");
       setTargetDate("");
       setTargetTime("");
@@ -512,6 +516,9 @@ export default function DelegationForm({
                 <p className="mt-1 text-xs text-red-500">{errors.category}</p>
               )}
             </div>
+
+            {/* System (optional) */}
+            <SystemPicker value={system} onChange={setSystem} />
 
             {/* Task details */}
             <div>
