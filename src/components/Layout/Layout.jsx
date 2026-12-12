@@ -128,20 +128,22 @@ const Header = ({ children, user, onLogout, activeTab }) => {
 const Layout = ({ user, userFilterData, companyData, onLogout }) => {
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [activeTab, setActiveTabState] = useState(() => {
+        const role = (user?.role || user?.type || "").toLowerCase();
+        const isEmp = role === "employee" || role === "user";
         try {
             const params = new URLSearchParams(window.location.search);
             const queryTab = params.get("tab");
-            if (queryTab) return queryTab;
+            if (queryTab && !(isEmp && (queryTab === "overview" || queryTab === "dashboard"))) return queryTab;
         } catch {
             /* ignore SSR / window issues */
         }
         const saved = sessionStorage.getItem("activeTab");
-        const role = (user?.role || user?.type || "").toLowerCase();
+        const validSaved = isEmp && (saved === "overview" || saved === "dashboard") ? null : saved;
         // company accounts start on the Dashboard overview page
-        if (role === "company") return saved || "overview";
-        // admin / superadmin open My Profile immediately on login
-        if (role === "admin" || role === "superadmin") return saved || "my-profile";
-        return saved || "overview";
+        if (role === "company") return validSaved || "overview";
+        // admin / superadmin / employee open My Profile immediately on login
+        if (role === "admin" || role === "superadmin" || isEmp) return validSaved || "my-profile";
+        return validSaved || "overview";
     });
 
     // Tab changes are browser-history entries, so Back / trackpad swipe / mouse back button

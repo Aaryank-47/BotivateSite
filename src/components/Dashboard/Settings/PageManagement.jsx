@@ -37,8 +37,8 @@ const COMPANY_LOGIN_DEFAULTS = new Set([
 
 const PAGE_META = {
   dashboard: {
-    icon: BarChart3, label: "Dashboard",
-    blurb: "Overview & key statistics",
+    icon: BarChart3, label: "Company Dashboard (Client Profile)",
+    blurb: "Client profile dashboard, KPIs, charts & task table",
     tint: "from-sky-500/15 to-blue-500/5",
     ring: "ring-sky-200", iconBg: "bg-sky-100 text-sky-600",
   },

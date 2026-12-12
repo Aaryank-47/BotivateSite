@@ -312,6 +312,9 @@ export default function AdminDashboard({
     if (!userRole) return true;
     const role = userRole.toLowerCase();
     if (role === "superadmin") return true;
+    if ((role === "employee" || role === "user") && (activeTab === "overview" || activeTab === "dashboard")) {
+      return false;
+    }
     if (activeTab === "overview" || activeTab === "system-tasks") return true;
 
     // Internal members (employee, hod, admin, user) must always be allowed to access
@@ -344,14 +347,26 @@ export default function AdminDashboard({
     }
 
     if (activeTab === "autorocket-tasks") {
+      if (role === "company") return false;
+      if (currentPermObj && currentPermObj["autorocket-tasks"] === false) return false;
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["autorocket-tasks"];
     }
 
     if (activeTab === "my-profile") {
-      return role === "admin" || role === "superadmin" || !!currentPermObj?.["my-profile"];
+      if (role === "company") return false;
+      if (currentPermObj && currentPermObj["my-profile"] === false) return false;
+      return (
+        role === "admin" ||
+        role === "superadmin" ||
+        role === "employee" ||
+        role === "user" ||
+        !!currentPermObj?.["my-profile"]
+      );
     }
 
     if (activeTab === "leave-approvals") {
+      if (role === "company") return false;
+      if (currentPermObj && currentPermObj["leave-approvals"] === false) return false;
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["leave-approvals"];
     }
 
@@ -385,9 +400,10 @@ export default function AdminDashboard({
 
     if (perms.length === 0) {
       if (role !== "company") {
+        const isEmp = role === "employee" || role === "user";
         const internalAllowed = [
-          "dashboard",
-          "overview",
+          ...(isEmp ? [] : ["dashboard", "overview"]),
+          "my-profile",
           "checklist-pending",
           "pending-tasks",
           "completed-tasks",
@@ -423,6 +439,7 @@ export default function AdminDashboard({
 
   const renderContent = () => {
     if (!isTabPermitted()) {
+      const isEmployee = (userRole || "").toLowerCase() === "user" || (userRole || "").toLowerCase() === "employee";
       return (
         <div className="flex flex-col items-center justify-center min-h-[50vh] text-center p-8 bg-white rounded-2xl border border-gray-100 shadow-sm">
           <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-3">
@@ -433,10 +450,10 @@ export default function AdminDashboard({
             You do not have permission to access this page. Please contact your administrator if you need access.
           </p>
           <button
-            onClick={() => setActiveTab("overview")}
+            onClick={() => setActiveTab(isEmployee ? "my-profile" : "overview")}
             className="mt-4 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
           >
-            Return to Dashboard
+            {isEmployee ? "Return to My Profile" : "Return to Dashboard"}
           </button>
         </div>
       );
@@ -457,20 +474,7 @@ export default function AdminDashboard({
       case "leave-approvals":
         return <LeaveApprovals user={user} userFilterData={userFilterData} />;
       case "overview":
-        // Employee / user logins land on the staff Profile Page instead of the
-        // admin-style overview dashboard.
-        if (userRole === "employee" || userRole === "user") {
-          return (
-            <ProfilePage
-              user={user}
-              userFilterData={userFilterData}
-              companyData={companyData}
-              username={username}
-              setActiveTab={setActiveTab}
-            />
-          );
-        }
-        // Company logins land on the client-profile style dashboard.
+        // Company logins land on the client-profile style dashboard only.
         if (userRole === "company") {
           return (
             <CompanyDashboardPage companyData={companyData} />

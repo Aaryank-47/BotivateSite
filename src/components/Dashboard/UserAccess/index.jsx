@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
+import TaskHandoverModal from "../shared/TaskHandoverModal";
 import {
   Users,
   Shield,
@@ -28,6 +29,7 @@ import {
   Settings,
   Bot,
   Sparkles,
+  ArrowRightLeft,
   Lock,
   ClipboardList,
   LayoutList,
@@ -40,6 +42,8 @@ import {
   Send,
   FileCheck2,
   Rocket,
+  User,
+  CalendarOff,
 } from "lucide-react";
 import {
   fetchAllUsersForAdmin,
@@ -56,6 +60,13 @@ import { friendlyError } from "../../../utils/friendlyError";
 const HEADERS = ["User", "Company", "Username", "Password", "Role", "Pages", "Status", "Actions"];
 
 const PAGE_META = {
+  "my-profile": {
+    icon: User,
+    blurb: "Personal profile, tasks & leave requests",
+    tint: "from-violet-500/15 to-indigo-500/5",
+    ring: "ring-violet-200",
+    iconBg: "bg-violet-100 text-violet-600",
+  },
   dashboard: {
     icon: BarChart3,
     blurb: "Overview & stats",
@@ -189,6 +200,13 @@ const PAGE_META = {
     ring: "ring-orange-200",
     iconBg: "bg-orange-100 text-orange-600",
   },
+  "leave-approvals": {
+    icon: CalendarOff,
+    blurb: "Approve leave requests & transfer tasks",
+    tint: "from-rose-500/15 to-amber-500/5",
+    ring: "ring-rose-200",
+    iconBg: "bg-rose-100 text-rose-600",
+  },
   "inform-customer": {
     icon: Send,
     blurb: "Inform client about delivery",
@@ -255,6 +273,7 @@ function defaultPermissionForRole(role) {
   // Admin: full ops by default, but NOT User Access (superadmin grants that)
   if (role === "admin") {
     return {
+      "my-profile": true,
       dashboard: true,
       "assign-task": true,
       "tasks-table": true,
@@ -271,6 +290,8 @@ function defaultPermissionForRole(role) {
       "approval-delivery": true,
       "order-list": true,
       "mis-tasks": true,
+      "autorocket-tasks": true,
+      "leave-approvals": true,
     };
   }
   if (role === "company") {
@@ -299,7 +320,7 @@ function defaultPermissionForRole(role) {
     };
   }
   return {
-    dashboard: true,
+    "my-profile": true,
     "assign-task": true,
     "pending-tasks": true,
     "completed-tasks": true,
@@ -320,11 +341,16 @@ function permissionToKeys(permission) {
 function keysToPermission(keys, role) {
   // Only superadmin is always full-access in DB
   if (role === "superadmin") return { all: true };
+  const isEmployeeRole = role === "employee" || role === "user";
   const obj = {};
   keys.forEach((k) => {
-    obj[k] = true;
+    if (!(isEmployeeRole && k === "dashboard")) obj[k] = true;
   });
-  if (!obj.dashboard) obj.dashboard = true;
+  if (isEmployeeRole) {
+    obj.dashboard = false;
+  } else if (!obj.dashboard) {
+    obj.dashboard = true;
+  }
   return obj;
 }
 
@@ -352,8 +378,12 @@ function Field({ label, required, children }) {
 }
 
 function PermissionGrid({ keys, onToggle, locked, role }) {
-  const enabledCount = keys.length;
-  const total = SIDEBAR_PAGE_OPTIONS.length;
+  const isEmployeeRole = role === "employee" || role === "user";
+  const availablePages = isEmployeeRole
+    ? SIDEBAR_PAGE_OPTIONS.filter((p) => p.key !== "dashboard")
+    : SIDEBAR_PAGE_OPTIONS;
+  const enabledCount = keys.filter((k) => availablePages.some((p) => p.key === k)).length;
+  const total = availablePages.length;
 
   return (
     <div className="space-y-4">
@@ -384,11 +414,11 @@ function PermissionGrid({ keys, onToggle, locked, role }) {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        {SIDEBAR_PAGE_OPTIONS.map((page) => {
+        {availablePages.map((page) => {
           const meta = PAGE_META[page.key] || PAGE_META.dashboard;
           const Icon = meta.icon;
           const on = locked || keys.includes(page.key);
-          const isDash = page.key === "dashboard";
+          const isDash = page.key === "dashboard" && !isEmployeeRole;
           const disabled = locked || isDash;
 
           return (
@@ -521,6 +551,7 @@ export default function UserAccess({ userRole = "superadmin" }) {
   const [formSuccess, setFormSuccess] = useState("");
   const [revealedIds, setRevealedIds] = useState(() => new Set());
   const [modalTab, setModalTab] = useState("details");
+  const [handoverUser, setHandoverUser] = useState(null);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -610,7 +641,12 @@ export default function UserAccess({ userRole = "superadmin" }) {
       is_active: user.is_active !== false,
       permission: perm,
     });
-    setAccessKeys(permissionToKeys(perm));
+    const keys = permissionToKeys(perm);
+    setAccessKeys(
+      user.role === "employee" || user.role === "user"
+        ? keys.filter((k) => k !== "dashboard")
+        : keys
+    );
     setShowPassword(false);
     setFormError("");
     setFormSuccess("");
@@ -627,16 +663,22 @@ export default function UserAccess({ userRole = "superadmin" }) {
       company_name:
         role === "company" ? prev.company_name || prev.name : prev.company_name,
     }));
-    setAccessKeys(permissionToKeys(perm));
+    const keys = permissionToKeys(perm);
+    setAccessKeys(
+      role === "employee" || role === "user"
+        ? keys.filter((k) => k !== "dashboard")
+        : keys
+    );
   };
 
   const toggleAccessKey = (key) => {
-    if (key === "dashboard") return;
+    const isEmployeeRole = form.role === "employee" || form.role === "user";
+    if (key === "dashboard" && !isEmployeeRole) return;
     setAccessKeys((prev) => {
       const next = prev.includes(key)
         ? prev.filter((k) => k !== key)
         : [...prev, key];
-      if (!next.includes("dashboard")) next.unshift("dashboard");
+      if (!isEmployeeRole && !next.includes("dashboard")) next.unshift("dashboard");
       return next;
     });
   };
@@ -791,14 +833,27 @@ export default function UserAccess({ userRole = "superadmin" }) {
           </button>
         </td>
         <td className="px-4 py-2.5 text-center align-middle">
-          <button
-            type="button"
-            onClick={() => startEdit(u)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-full transition"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            Edit
-          </button>
+          <div className="inline-flex items-center gap-1.5">
+            {u.role !== "company" && (
+              <button
+                type="button"
+                onClick={() => setHandoverUser(u)}
+                title="Transfer all open & recurring tasks to another user"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-full transition"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                Transfer
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => startEdit(u)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-full transition"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Edit
+            </button>
+          </div>
         </td>
       </tr>
     );
@@ -867,7 +922,17 @@ export default function UserAccess({ userRole = "superadmin" }) {
               {pageCount}
             </span>
           </div>
-          <div className="flex items-end justify-end">
+          <div className="flex items-end justify-end gap-1.5">
+            {u.role !== "company" && (
+              <button
+                type="button"
+                onClick={() => setHandoverUser(u)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-full transition"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                Transfer
+              </button>
+            )}
             <button
               type="button"
               onClick={() => startEdit(u)}
@@ -1216,6 +1281,17 @@ export default function UserAccess({ userRole = "superadmin" }) {
           </div>
         </div>
       </Modal>
+
+      {handoverUser && (
+        <TaskHandoverModal
+          user={handoverUser}
+          onClose={() => setHandoverUser(null)}
+          onUserDeactivated={(uid) => {
+            setUsers((prev) => prev.map((r) => (r.id === uid ? { ...r, is_active: false } : r)));
+            setHandoverUser((prev) => (prev && prev.id === uid ? { ...prev, is_active: false } : prev));
+          }}
+        />
+      )}
     </div>
   );
 }

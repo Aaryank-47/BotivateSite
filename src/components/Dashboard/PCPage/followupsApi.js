@@ -68,6 +68,33 @@ export async function fetchFollowupSummary() {
   return map;
 }
 
+/**
+ * Latest follow-up summary keyed by delegated_task_id (for DelegationTasks page).
+ * Returns an empty Map if the task_followups migration has not been run yet.
+ * @returns {Promise<Map<number, object>>}
+ */
+export async function fetchDelegationFollowupSummary() {
+  const map = new Map();
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from("task_followup_summary")
+      .select("root_task_id, last_remarks, last_followup_type, last_followup_at, last_followup_no, followup_count")
+      .eq("task_source", "delegation")
+      .order("root_task_id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) {
+      if (isMissingTable(error)) return map;
+      throw error;
+    }
+    (data || []).forEach((s) => {
+      if (s.root_task_id != null) map.set(Number(s.root_task_id), s);
+    });
+    if (!data || data.length < PAGE) break;
+  }
+  return map;
+}
+
 const ROOT_COLUMN = { delegation: "delegated_task_id", checklist: "checklist_task_id", weekly: "weekly_call_id" };
 const OCC_COLUMN = { checklist: "checklist_occurrence_id", weekly: "weekly_call_occurrence_id" };
 

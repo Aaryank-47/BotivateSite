@@ -4,6 +4,7 @@ import { TrendingUp } from "lucide-react";
 import DashboardCharts from "../DashboardCharts";
 import CompanyFilters from "./CompanyFilters";
 import CompanyTableSection from "./CompanyTableSection";
+import EmployeeTasksSection from "./EmployeeTasksSection";
 import TeamOverview from "../TeamOverview";
 
 // OverviewContent Component with User Role Support
@@ -167,6 +168,15 @@ export default function OverviewContent({
           companyData={companyData}
           supabaseData={supabaseData}
           filters={companyFilters}
+        />
+      )}
+
+      {/* Employee My Tasks Section - Pending (prioritized) & Completed */}
+      {(userRole === "employee" || userRole === "user") && (
+        <EmployeeTasksSection
+          userFilterData={userFilterData}
+          supabaseData={supabaseData}
+          setActiveTab={setActiveTab}
         />
       )}
 

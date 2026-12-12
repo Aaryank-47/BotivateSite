@@ -9,8 +9,9 @@ import {
   Settings, Bot, Sparkles, UserPlus, ClipboardList,
   LayoutList, ClipboardCheck, FlaskConical, ShieldCheck,
   Package, CalendarCheck, CalendarDays, Send, FileCheck2,
-  Building2, Lock,
+  Building2, Lock, User, Rocket, CalendarOff, ArrowRightLeft,
 } from "lucide-react";
+import TaskHandoverModal from "../shared/TaskHandoverModal";
 import {
   fetchAccounts,
   createAccount,
@@ -27,7 +28,7 @@ import { friendlyError } from "../../../utils/friendlyError";
 // ---- default sidebar access per role --------------------------------------
 const DEFAULT_PERMISSIONS = {
   employee: {
-    dashboard: true,
+    "my-profile": true,
     "assign-task": true,
     "pending-tasks": true,
     "completed-tasks": true,
@@ -57,6 +58,7 @@ const DEFAULT_PERMISSIONS = {
     holidays: true,
   },
   admin: {
+    "my-profile": true,
     dashboard: true,
     "assign-task": true,
     "tasks-table": true,
@@ -75,6 +77,8 @@ const DEFAULT_PERMISSIONS = {
     "inform-customer": true,
     "checklist-assign": true,
     "checklist-pending": true,
+    "autorocket-tasks": true,
+    "leave-approvals": true,
     meeting: true,
     holidays: true,
     "add-user": true,
@@ -92,6 +96,13 @@ const DEFAULT_PERMISSIONS = {
 };
 
 const PAGE_META = {
+  "my-profile": {
+    icon: User,
+    blurb: "Personal profile, tasks & leave requests",
+    tint: "from-violet-500/15 to-indigo-500/5",
+    ring: "ring-violet-200",
+    iconBg: "bg-violet-100 text-violet-600",
+  },
   dashboard: {
     icon: BarChart3,
     blurb: "Overview & key statistics",
@@ -274,6 +285,20 @@ const PAGE_META = {
     ring: "ring-amber-200",
     iconBg: "bg-amber-100 text-amber-600",
   },
+  "autorocket-tasks": {
+    icon: Rocket,
+    blurb: "All Autorocket tasks & activity log",
+    tint: "from-orange-500/15 to-rose-500/5",
+    ring: "ring-orange-200",
+    iconBg: "bg-orange-100 text-orange-600",
+  },
+  "leave-approvals": {
+    icon: CalendarOff,
+    blurb: "Approve leave requests & transfer tasks",
+    tint: "from-rose-500/15 to-amber-500/5",
+    ring: "ring-rose-200",
+    iconBg: "bg-rose-100 text-rose-600",
+  },
 };
 
 // pages that make sense to offer a company account
@@ -289,6 +314,7 @@ const COMPANY_PAGES = new Set([
 
 // pages that make sense to offer an internal user (employee / hod / admin)
 const INTERNAL_USER_PAGES = new Set([
+  "my-profile",
   "dashboard",
   "pc-page",
   "assign-task",
@@ -308,6 +334,8 @@ const INTERNAL_USER_PAGES = new Set([
   "delegation-tasks",
   "checklist-assign",
   "checklist-pending",
+  "autorocket-tasks",
+  "leave-approvals",
   "meeting",
   "holidays",
   "add-user",
@@ -379,12 +407,15 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
   }, [deptDropOpen]);
   const set = (k, v) => setForm((p) => ({ ...p, [k]: v }));
 
+  const isEmployeeRole = !isCompany && (form.role === "employee" || form.role === "user");
   const pages = useMemo(
     () =>
-      SIDEBAR_PAGE_OPTIONS.filter((p) =>
-        isCompany ? COMPANY_PAGES.has(p.key) : INTERNAL_USER_PAGES.has(p.key)
-      ),
-    [isCompany]
+      SIDEBAR_PAGE_OPTIONS.filter((p) => {
+        if (isCompany) return COMPANY_PAGES.has(p.key);
+        if (isEmployeeRole && p.key === "dashboard") return false;
+        return INTERNAL_USER_PAGES.has(p.key);
+      }),
+    [isCompany, isEmployeeRole]
   );
 
   const filteredPages = useMemo(() => {
@@ -392,19 +423,19 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
     if (!q) return pages;
     return pages.filter((p) => {
       const meta = PAGE_META[p.key] || {};
-      const lbl = (p.label || "").toLowerCase();
-      const blurb = (meta.blurb || "").toLowerCase();
+      const lbl = (isCompany && p.key === "dashboard" ? "Company Dashboard (Client Profile)" : p.label || "").toLowerCase();
+      const blurb = (isCompany && p.key === "dashboard" ? "Client profile dashboard, KPIs, charts & task table" : meta.blurb || "").toLowerCase();
       const key = (p.key || "").toLowerCase();
       return lbl.includes(q) || blurb.includes(q) || key.includes(q);
     });
-  }, [pages, pageSearch]);
+  }, [pages, pageSearch, isCompany]);
 
   const onRoleChange = (role) => {
     set("role", role);
     setKeys(permKeys(DEFAULT_PERMISSIONS[role]));
   };
   const toggleKey = (k) => {
-    if (k === "dashboard") return;
+    if (k === "dashboard" && !isEmployeeRole) return;
     setKeys((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
   };
 
@@ -443,7 +474,14 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
     setSaving(true);
     try {
       const permission = {};
-      [...new Set(["dashboard", ...keys])].forEach((k) => (permission[k] = true));
+      // Store explicit false for unchecked pages so legacy-default pages can still be revoked
+      pages.forEach((p) => {
+        permission[p.key] = (!isEmployeeRole && p.key === "dashboard") || keys.includes(p.key);
+      });
+      keys.forEach((k) => {
+        if (!(isEmployeeRole && k === "dashboard")) permission[k] = true;
+      });
+      permission.dashboard = !isEmployeeRole;
       const payload = { ...form, company_name: isCompany ? form.name : null, permission };
       const saved =
         mode === "create" ? await createAccount(payload) : await updateAccount(editingId, payload);
@@ -768,7 +806,7 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                   <button
                     type="button"
                     className="px-2.5 py-1.5 rounded-lg text-gray-500 hover:bg-gray-100 transition"
-                    onClick={() => setKeys(["dashboard"])}
+                    onClick={() => setKeys(isEmployeeRole ? ["my-profile"] : ["dashboard"])}
                   >
                     Deselect all
                   </button>
@@ -787,7 +825,9 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                 {filteredPages.map((page) => {
                   const meta = PAGE_META[page.key] || PAGE_META.dashboard;
                   const Icon = meta.icon;
-                  const isDash = page.key === "dashboard";
+                  const isDash = page.key === "dashboard" && !isEmployeeRole;
+                  const cardLabel = isCompany && isDash ? "Company Dashboard (Client Profile)" : page.label;
+                  const cardBlurb = isCompany && isDash ? "Client profile dashboard, KPIs, charts & task table" : meta.blurb;
                   const on = isDash || keys.includes(page.key);
                   const disabled = isDash;
 
@@ -822,7 +862,7 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                                 on ? "text-gray-900" : "text-gray-600"
                               }`}
                             >
-                              {page.label}
+                              {cardLabel}
                             </p>
                             <span
                               className={`shrink-0 w-5 h-5 rounded-full flex items-center justify-center transition ${
@@ -835,7 +875,7 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                             </span>
                           </div>
                           <p className="text-[11px] text-gray-500 mt-0.5 line-clamp-1">
-                            {meta.blurb}
+                            {cardBlurb}
                           </p>
                           {isDash && (
                             <span className="inline-block mt-1 text-[10px] font-bold uppercase tracking-wider text-sky-600/90">
@@ -894,6 +934,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
   const [statusFilter, setStatusFilter] = useState("all");
   const [deptFilter, setDeptFilter] = useState("all");
   const [modal, setModal] = useState(null); // { mode, row }
+  const [handoverUser, setHandoverUser] = useState(null);
   const [departments, setDepartments] = useState([]);
   const [ordersByCompany, setOrdersByCompany] = useState(new Map());
   const [accountManagers, setAccountManagers] = useState([]);
@@ -1018,6 +1059,21 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
     if (u.role === "company") {
       const companyDefaults = permKeys(DEFAULT_PERMISSIONS.company);
       keys = [...new Set([...keys, ...companyDefaults])];
+    } else if (perm && typeof perm === "object" && perm.all !== true) {
+      // Legacy DB rows saved before new pages existed don't have these keys yet:
+      // treat undefined as enabled for their target roles, while respecting explicit false.
+      const roleDefaults =
+        u.role === "admin"
+          ? ["my-profile", "autorocket-tasks", "leave-approvals"]
+          : u.role === "employee" || u.role === "user"
+            ? ["my-profile"]
+            : [];
+      roleDefaults.forEach((k) => {
+        if (perm[k] === undefined && !keys.includes(k)) keys.push(k);
+      });
+    }
+    if (u.role === "employee" || u.role === "user") {
+      keys = keys.filter((k) => k !== "dashboard");
     }
     setModal({ mode: "edit", row: u, form: { ...fromRow(u), __keys: keys } });
   };
@@ -1412,12 +1468,24 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
                           </button>
                         </td>
 
-                        {/* Edit */}
+                        {/* Edit / Transfer Tasks */}
                         <td className="px-4 py-3 whitespace-nowrap text-right">
-                          <button onClick={() => openEdit(u)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-white hover:bg-indigo-50 transition border border-indigo-100 shadow-sm">
-                            <Pencil className="w-3.5 h-3.5" /> Edit
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            {!isCompany && (
+                              <button
+                                type="button"
+                                onClick={() => setHandoverUser(u)}
+                                title="Transfer all open & recurring tasks to another user"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 transition border border-amber-200 shadow-sm"
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5" /> Transfer Tasks
+                              </button>
+                            )}
+                            <button onClick={() => openEdit(u)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-white hover:bg-indigo-50 transition border border-indigo-100 shadow-sm">
+                              <Pencil className="w-3.5 h-3.5" /> Edit
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1442,6 +1510,16 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
           departments={departments}
           onDeptAdded={(saved) => setDepartments((prev) => [...prev, saved].sort((a, b) => a.name.localeCompare(b.name)))}
           accountManagers={accountManagers}
+        />
+      )}
+      {handoverUser && (
+        <TaskHandoverModal
+          user={handoverUser}
+          onClose={() => setHandoverUser(null)}
+          onUserDeactivated={(uid) => {
+            setRows((prev) => prev.map((r) => (r.id === uid ? { ...r, is_active: false } : r)));
+            setHandoverUser((prev) => (prev && prev.id === uid ? { ...prev, is_active: false } : prev));
+          }}
         />
       )}
     </div>

@@ -21,7 +21,10 @@ import {
 } from "../../../services/schemaApi";
 import DataTable from "../shared/DataTable";
 import { friendlyError } from "../../../utils/friendlyError";
-import { logDelegationExtend } from "../PCPage/followupsApi";
+import {
+  fetchDelegationFollowupSummary,
+  logDelegationExtend,
+} from "../PCPage/followupsApi";
 import { resolveCurrentName } from "../PCPage/pcData";
 
 const PENDING_HEADERS = [
@@ -141,6 +144,31 @@ function cleanTaskDetails(details) {
     .replace(/\n?\[Target Time:.*?\]/g, "")
     .replace(/\s*\[Category:.*?\]/g, "")
     .trim();
+}
+
+function cleanTaskRemarks(remarks) {
+  if (!remarks) return "";
+  return String(remarks)
+    .replace(/\s*\[New Target Time:.*?\]/gi, "")
+    .trim();
+}
+
+function resolveDelegatedLastRemark(task, fu) {
+  const fuRemark = fu?.last_remarks ? String(fu.last_remarks).trim() : "";
+  const taskRemark = cleanTaskRemarks(task?.remarks);
+  if (!fuRemark && !taskRemark) return "";
+  if (!taskRemark) return fuRemark;
+  if (!fuRemark || fuRemark === taskRemark) return taskRemark;
+
+  const fuTime = fu?.last_followup_at ? Date.parse(fu.last_followup_at) : NaN;
+  const taskTime = task?.updated_at ? Date.parse(task.updated_at) : NaN;
+  if (!Number.isNaN(taskTime) && !Number.isNaN(fuTime) && taskTime > fuTime) {
+    return taskRemark;
+  }
+  if (fu?.last_followup_type === "extend" && fuRemark.startsWith(taskRemark)) {
+    return taskRemark;
+  }
+  return fuRemark;
 }
 
 // Category lives in its own column; older DBs without that column keep it as a
@@ -493,7 +521,21 @@ export function useDelegationTasks({
     try {
       setLoading(true);
       setError("");
-      let rows = await fetchDelegatedTasks();
+      const [rawRows, fuMap] = await Promise.all([
+        fetchDelegatedTasks(),
+        fetchDelegationFollowupSummary().catch((e) => {
+          console.warn("delegation followup summary:", e?.message || e);
+          return new Map();
+        }),
+      ]);
+      let rows = (rawRows || []).map((t) => {
+        const fu = fuMap.get(Number(t.id)) || null;
+        return {
+          ...t,
+          fu,
+          last_remark: resolveDelegatedLastRemark(t, fu),
+        };
+      });
 
       if (isEmployee && currentUserId) {
         rows = rows.filter(
@@ -564,6 +606,7 @@ export function useDelegationTasks({
           t.assigner?.name,
           t.assigner?.username,
           t.serial_number,
+          t.last_remark,
           t.remarks,
           t.status,
           getDelegatedCategory(t),
@@ -589,6 +632,7 @@ export function useDelegationTasks({
   const renderRow = (task) => {
     const isCompletedTab = tab === "completed";
     const delay = getDelegationDelay(task);
+    const lastRemark = task.last_remark ?? resolveDelegatedLastRemark(task, task.fu);
     return (
       <tr key={task.id} className="transition hover:bg-slate-50/60">
         <td className="px-3 py-3 text-center align-middle">
@@ -648,9 +692,9 @@ export function useDelegationTasks({
         <td className="max-w-[140px] px-3 py-3 text-xs text-slate-500 text-center align-middle">
           <span
             className="line-clamp-2"
-            title={task.remarks || ""}
+            title={lastRemark || ""}
           >
-            {task.remarks || "—"}
+            {lastRemark || "—"}
           </span>
         </td>
         <td className="whitespace-nowrap px-3 py-3 text-sm text-slate-600 text-center align-middle">
@@ -686,6 +730,7 @@ export function useDelegationTasks({
   const renderCard = (task) => {
     const isCompletedTab = tab === "completed";
     const delay = getDelegationDelay(task);
+    const lastRemark = task.last_remark ?? resolveDelegatedLastRemark(task, task.fu);
 
     return (
       <div key={task.id} className="p-4 sm:p-5 flex flex-col gap-4 transition-all duration-300 rounded-2xl shadow-sm border border-gray-100 relative overflow-hidden bg-white hover:shadow-md">
@@ -761,7 +806,7 @@ export function useDelegationTasks({
           </div>
           <div className="col-span-2">
             <span className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1">Remarks</span>
-            <span className="text-gray-700">{task.remarks || "—"}</span>
+            <span className="text-gray-700">{lastRemark || "—"}</span>
           </div>
         </div>
       </div>

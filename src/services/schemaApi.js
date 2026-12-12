@@ -259,7 +259,7 @@ export const postedByName = (t) => {
   return v && !/^\d+$/.test(v) ? v : "";
 };
 
-const USER_TASKS_SELECT = `
+export const USER_TASKS_SELECT = `
   id, task_no, given_date, posted_by, taken_from, company_id, type_of_work,
   expected_date_to_close, description_of_work, system_id, link_of_system,
   attachment_file, priority, notes, time_required, assigned_member_1, assigned_member_2,
@@ -703,6 +703,7 @@ export const uploadAttachment = async (file) => {
 // User Access (superadmin) — full CRUD on public.users
 // ---------------------------------------------------------------------------
 export const SIDEBAR_PAGE_OPTIONS = [
+  { key: "my-profile", label: "My Profile" },
   { key: "dashboard", label: "Dashboard" },
   { key: "assign-task", label: "Assign Task / Generate Ticket" },
   { key: "tasks-table", label: "Tasks Table" },
@@ -723,6 +724,7 @@ export const SIDEBAR_PAGE_OPTIONS = [
   { key: "meeting", label: "Meeting (Training & SOP)" },
   { key: "holidays", label: "Holidays" },
   { key: "autorocket-tasks", label: "Autorocket Tasks" },
+  { key: "leave-approvals", label: "Leave Approvals" },
   { key: "company-systems", label: "My Systems (Company)" },
   { key: "company-tasks", label: "Task Overview (Company)" },
   { key: "company-profile", label: "Company Profile" },
