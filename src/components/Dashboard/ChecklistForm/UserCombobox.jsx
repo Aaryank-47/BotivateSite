@@ -149,6 +149,7 @@ export default function UserCombobox({
         inputRef.current?.blur();
       }
     } else if (e.key === "Escape") {
+      if (open) e.preventDefault(); // close only the list, not the pop-up around it
       setOpen(false);
     }
   };
@@ -207,6 +208,9 @@ export default function UserCombobox({
           }}
           onFocus={() => setOpen(true)}
           onKeyDown={handleKeyDown}
+          role="combobox"
+          aria-haspopup="listbox"
+          aria-expanded={open}
           placeholder={loading ? "Loading team members…" : placeholder}
           autoComplete="off"
           spellCheck="false"

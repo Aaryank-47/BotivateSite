@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import { X, Phone, MessageCircle, MapPin, StickyNote, CalendarClock, Loader2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { friendlyError } from "../../../utils/friendlyError";
@@ -28,11 +28,8 @@ export default function BulkFollowupModal({ rows, by, onDone, onClose }) {
   const [failed, setFailed] = useState([]); // [{row, error}]
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && !saving && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
+  // Esc is handled app-wide by utils/keyboardManager: it presses the close button, which is
+  // disabled while saving, so Esc cannot close mid-save.
 
   const people = [...new Set(rows.map((r) => r.person_name).filter(Boolean))];
 
@@ -89,6 +86,7 @@ export default function BulkFollowupModal({ rows, by, onDone, onClose }) {
           <button
             type="button"
             onClick={onClose}
+            data-modal-close
             disabled={saving}
             className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
           >

@@ -155,6 +155,7 @@ export default function ComboboxField({
         handleSelectCustom(query);
       }
     } else if (e.key === "Escape") {
+      if (open) e.preventDefault(); // close only the list, not the pop-up around it
       setOpen(false);
       setQuery(value || "");
     }
@@ -196,6 +197,9 @@ export default function ComboboxField({
           }}
           onFocus={() => setOpen(true)}
           onKeyDown={handleKeyDown}
+          role="combobox"
+          aria-haspopup="listbox"
+          aria-expanded={open}
           placeholder={loading ? "Loading..." : placeholder}
           autoComplete="off"
           spellCheck="false"

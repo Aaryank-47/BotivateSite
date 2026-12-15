@@ -1,11 +1,13 @@
 import { BrowserRouter } from "react-router-dom"
 import { Toaster } from "react-hot-toast"
 import AppRoutes from "./AppRoutes"
+import KeyboardShortcuts from "./components/KeyboardShortcuts"
 
 function App() {
   return (
     <BrowserRouter>
       <AppRoutes />
+      <KeyboardShortcuts />
       <Toaster
         position="top-right"
         toastOptions={{

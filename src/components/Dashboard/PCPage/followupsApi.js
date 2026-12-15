@@ -4,6 +4,7 @@
 // pages that only read `remarks` keep showing the latest one.
 
 import supabase from "../../../supabaseClient";
+import { pageAllRows } from "../../../utils/pageAll";
 import { saveRemark } from "./remarksApi";
 
 export const FOLLOWUP_SOURCES = new Set(["delegation", "checklist", "weekly"]);
@@ -53,18 +54,15 @@ export const isMissingTable = (err) =>
  */
 export async function fetchFollowupSummary() {
   const map = new Map();
-  const PAGE = 1000;
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+  const { data, error } = await pageAllRows(() =>
+    supabase
       .from("task_followup_summary")
       .select("*")
       .order("task_source", { ascending: true })
       .order("root_task_id", { ascending: true })
-      .range(from, from + PAGE - 1);
-    if (error) throw error;
-    (data || []).forEach((s) => map.set(followupKey(s.task_source, s.root_task_id), s));
-    if (!data || data.length < PAGE) break;
-  }
+  );
+  if (error) throw error;
+  (data || []).forEach((s) => map.set(followupKey(s.task_source, s.root_task_id), s));
   return map;
 }
 
@@ -75,23 +73,20 @@ export async function fetchFollowupSummary() {
  */
 export async function fetchDelegationFollowupSummary() {
   const map = new Map();
-  const PAGE = 1000;
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+  const { data, error } = await pageAllRows(() =>
+    supabase
       .from("task_followup_summary")
       .select("root_task_id, last_remarks, last_followup_type, last_followup_at, last_followup_no, followup_count")
       .eq("task_source", "delegation")
       .order("root_task_id", { ascending: true })
-      .range(from, from + PAGE - 1);
-    if (error) {
-      if (isMissingTable(error)) return map;
-      throw error;
-    }
-    (data || []).forEach((s) => {
-      if (s.root_task_id != null) map.set(Number(s.root_task_id), s);
-    });
-    if (!data || data.length < PAGE) break;
+  );
+  if (error) {
+    if (isMissingTable(error)) return map;
+    throw error;
   }
+  (data || []).forEach((s) => {
+    if (s.root_task_id != null) map.set(Number(s.root_task_id), s);
+  });
   return map;
 }
 

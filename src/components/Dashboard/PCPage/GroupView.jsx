@@ -154,16 +154,14 @@ export default function GroupView({ kind, buckets, reportBuckets, from, onSaveRe
 }
 
 function UserTasksModal({ bucket: b, kind, onDownload, onSaveRemark, onOpenFollowup, onClose }) {
+  // Esc is handled app-wide by utils/keyboardManager (it presses the data-modal-close button).
   useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [onClose]);
+  }, []);
 
   const isUser = kind === "user";
   const stats = [
@@ -217,6 +215,7 @@ function UserTasksModal({ bucket: b, kind, onDownload, onSaveRemark, onOpenFollo
             <button
               type="button"
               onClick={onClose}
+              data-modal-close
               title="Close (Esc)"
               className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
             >

@@ -34,6 +34,7 @@ import {
   CalendarCheck,
   Rocket,
   CalendarOff,
+  Gauge,
 } from "lucide-react"
 
 const settingsChildIds = ["add-user", "add-company", "leave-approvals"]
@@ -63,7 +64,7 @@ const COMPANY_REQUIRED_PERMS = [
   "company-profile",
 ]
 
-const ADMIN_REQUIRED_PERMS = ["mis-tasks", "my-profile", "autorocket-tasks", "leave-approvals"]
+const ADMIN_REQUIRED_PERMS = ["mis-tasks", "my-profile", "autorocket-tasks", "leave-approvals", "mis-dashboard"]
 const EMPLOYEE_DEFAULT_PERMS = ["my-profile"]
 
 const mergeRolePermissions = (perms, role, permObj = null) => {
@@ -149,6 +150,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "system-approvals": "New System Approval",
       "my-profile": "My Profile",
       "autorocket-tasks": "Autorocket Tasks",
+      "mis-dashboard": "MIS Dashboard",
       "leave-approvals": "Leave Approvals"
     }
 
@@ -183,6 +185,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     { id: "order-list", label: getTabLabel("order-list", userRole), icon: Package, key: "order-list" },
     { id: "mis-tasks", label: getTabLabel("mis-tasks", userRole), icon: ClipboardList, key: "mis-tasks" },
     { id: "autorocket-tasks", label: getTabLabel("autorocket-tasks", userRole), icon: Rocket, key: "autorocket-tasks" },
+    { id: "mis-dashboard", label: getTabLabel("mis-dashboard", userRole), icon: Gauge, key: "mis-dashboard" },
     { id: "meeting", label: getTabLabel("meeting", userRole), icon: CalendarCheck, key: "meeting" },
     // company accounts only: their own systems page (click a system to see its tasks)
     ...((userRole || "").toLowerCase() === "company"
@@ -404,6 +407,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "completed-tasks",
       "system-approvals",
       "autorocket-tasks",
+      "mis-dashboard",
     ]
 
     const isEmployeeRole = role === "employee" || role === "user"
@@ -507,7 +511,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     }
   }, [activeTab])
 
-  // Pending-item badges for the order pipeline stages (refreshed on tab change and every few seconds)
+  // Pending-item badges for the order pipeline stages (refreshed on tab change and every 30 s)
   useEffect(() => {
     const role = (userInfo?.role || userInfo?.type || "").toLowerCase()
     if (!role || role === "company") return
@@ -534,7 +538,15 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       }
     }
     load()
-    const t = setInterval(load, 8000)
+    // Badges re-read every 30 s while the browser tab is visible (was every 8 s, always), and at
+    // once when the user comes back to the tab. Reads are shared with the open page (fastFetch).
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") load()
+    }, 30000)
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load()
+    }
+    document.addEventListener("visibilitychange", onVisible)
     // e.g. a task completed: adjust the badge now, then refetch the real counts
     const seesAll = role === "admin" || role === "superadmin" || !!userFilterData?.isAdmin
     const myId = userFilterData?.userId ?? userFilterData?.id ?? null
@@ -554,6 +566,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     return () => {
       alive = false
       clearInterval(t)
+      document.removeEventListener("visibilitychange", onVisible)
       off()
     }
   }, [userInfo, userFilterData, activeTab])
@@ -699,7 +712,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
               >
                 <tab.icon className={`${nested ? "w-4 h-4" : "w-5 h-5"} flex-shrink-0`} />
                 <span
-                  className={`font-medium min-w-0 flex-1 leading-snug whitespace-nowrap ${
+                  className={`font-medium min-w-0 flex-1 leading-snug truncate ${
                     nested ? "text-sm" : "text-[14px]"
                   }`}
                 >
@@ -743,12 +756,21 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
                     setDelegationOpen(false)
                     setOrderOpen(false)
                   }}
+                  title="Party System and Updation"
                   className={groupBtnClass(tasksActive)}
                 >
                   <FileText className="w-5 h-5 flex-shrink-0" />
-                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 whitespace-nowrap">
+                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 truncate">
                     Party System and Updation
                   </span>
+                  {/* collapsed: surface the Pending Tasks count on the group header */}
+                  {!tasksOpen &&
+                    tasksChildren.some((t) => t.id === "pending-tasks") &&
+                    badgeFor("pending-tasks") > 0 && (
+                      <span className="ml-auto shrink-0 min-w-[20px] rounded-full bg-orange-500 px-1.5 py-0.5 text-center text-[11px] font-bold leading-none text-white">
+                        {badgeFor("pending-tasks")}
+                      </span>
+                    )}
                   <ChevronDown
                     className={`w-4 h-4 flex-shrink-0 text-gray-400 transition-transform ${
                       tasksOpen ? "rotate-180" : ""
@@ -778,7 +800,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
                   className={groupBtnClass(checklistActive)}
                 >
                   <ClipboardList className="w-5 h-5 flex-shrink-0" />
-                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 whitespace-nowrap">
+                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 truncate">
                     Checklist and Delegation
                   </span>
                   <ChevronDown
@@ -812,7 +834,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
                   className={groupBtnClass(orderActive)}
                 >
                   <Package className="w-5 h-5 flex-shrink-0" />
-                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 whitespace-nowrap">
+                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 truncate">
                     Order System
                   </span>
                   <ChevronDown
@@ -845,7 +867,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
                   className={groupBtnClass(settingsActive)}
                 >
                   <Settings className="w-5 h-5 flex-shrink-0" />
-                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 whitespace-nowrap">
+                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 truncate">
                     Settings
                   </span>
                   <ChevronDown

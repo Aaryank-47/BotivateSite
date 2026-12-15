@@ -66,6 +66,15 @@ const SearchableDropdown = ({ options, value, onChange, onAdd, creatable = false
       {/* Selection Trigger - Using a real button for iPhone compatibility */}
       <button
         type="button"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        onKeyDown={(e) => {
+          // ↓ on the closed button opens the list (Enter / Space already do, natively)
+          if (!isOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            setIsOpen(true);
+          }
+        }}
         onClick={handleToggle}
         className={`w-full flex justify-between items-center cursor-pointer group ${buttonClassName || `bg-white border border-gray-300 rounded px-2 py-1 hover:border-indigo-500 transition-all ${height} shadow-sm outline-none focus:ring-1 focus:ring-indigo-500/30 active:scale-[0.98]`}`}
       >
@@ -80,7 +89,7 @@ const SearchableDropdown = ({ options, value, onChange, onAdd, creatable = false
 
       {/* Dropdown Menu */}
       {isOpen && (
-        <div className={`absolute left-0 right-0 ${openUp ? 'bottom-full mb-1' : 'top-full mt-1'} bg-white border border-gray-200 rounded shadow-2xl z-[150] overflow-hidden animate-in fade-in zoom-in-95 duration-100 min-w-[180px]`}>
+        <div data-kbd-menu className={`absolute left-0 right-0 ${openUp ? 'bottom-full mb-1' : 'top-full mt-1'} bg-white border border-gray-200 rounded shadow-2xl z-[150] overflow-hidden animate-in fade-in zoom-in-95 duration-100 min-w-[180px]`}>
           {/* Search Box */}
           <div className="p-1.5 border-b border-gray-100 bg-gray-50 flex gap-1.5 items-center">
             <div className="relative flex-1">
@@ -103,6 +112,7 @@ const SearchableDropdown = ({ options, value, onChange, onAdd, creatable = false
               filteredOptions.map((opt) => (
                 <div
                   key={opt.value}
+                  data-kbd-option
                   onClick={(e) => {
                     e.stopPropagation();
                     onChange(opt.value);
@@ -129,6 +139,7 @@ const SearchableDropdown = ({ options, value, onChange, onAdd, creatable = false
             )}
             {creatable && searchTerm.trim() && !options.some(o => String(o.label).toLowerCase() === searchTerm.trim().toLowerCase()) && (
               <div
+                data-kbd-option
                 onClick={(e) => {
                   e.stopPropagation();
                   onChange(searchTerm.trim());

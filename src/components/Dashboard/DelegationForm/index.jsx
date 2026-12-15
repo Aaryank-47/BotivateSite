@@ -341,7 +341,7 @@ export default function DelegationForm({
                 </button>
 
                 {adminDropdownOpen && (
-                  <div className="absolute z-30 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg shadow-slate-200/60">
+                  <div data-kbd-menu className="absolute z-30 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg shadow-slate-200/60">
                     <div className="border-b border-slate-100 p-2">
                       <div className="relative">
                         <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -363,6 +363,7 @@ export default function DelegationForm({
                           <li key={u.id}>
                             <button
                               type="button"
+                              data-kbd-option
                               onClick={() => {
                                 setAssignedById(String(u.id));
                                 setAdminDropdownOpen(false);
@@ -424,7 +425,7 @@ export default function DelegationForm({
                 </button>
 
                 {dropdownOpen && (
-                  <div className="absolute z-30 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg shadow-slate-200/60">
+                  <div data-kbd-menu className="absolute z-30 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg shadow-slate-200/60">
                     <div className="border-b border-slate-100 p-2">
                       <div className="relative">
                         <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -448,6 +449,7 @@ export default function DelegationForm({
                           <li key={u.id}>
                             <button
                               type="button"
+                              data-kbd-option
                               onClick={() => {
                                 setPersonId(String(u.id));
                                 setDropdownOpen(false);

@@ -781,7 +781,7 @@ export default function CompanyDashboardPage({ companyData }) {
               <button
                 type="button"
                 className="cd-btn"
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                data-kbd-prev-page onClick={() => setPage((p) => Math.max(0, p - 1))}
                 disabled={curPage === 0}
               >
                 Previous
@@ -792,7 +792,7 @@ export default function CompanyDashboardPage({ companyData }) {
               <button
                 type="button"
                 className="cd-btn"
-                onClick={() => setPage((p) => Math.min(pages - 1, p + 1))}
+                data-kbd-next-page onClick={() => setPage((p) => Math.min(pages - 1, p + 1))}
                 disabled={curPage === pages - 1}
               >
                 Next

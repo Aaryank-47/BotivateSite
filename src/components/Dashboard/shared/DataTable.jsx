@@ -140,6 +140,8 @@ const DataTable = ({
           {/* Right Side: Pagination Controls */}
           <div className="flex items-center gap-2 md:gap-4 text-gray-700">
             <button
+              data-kbd-prev-page
+              title="Previous page ( [ )"
               onClick={() => onPageChange(currentPage - 1)}
               disabled={currentPage === 1}
               className="p-1.5 md:px-2 md:py-1 border border-gray-300 rounded-md bg-white disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-50 transition shadow-sm flex items-center justify-center text-indigo-600"
@@ -150,6 +152,8 @@ const DataTable = ({
               {currentPage} / {totalPages || 1}
             </div>
             <button
+              data-kbd-next-page
+              title="Next page ( ] )"
               onClick={() => onPageChange(currentPage + 1)}
               disabled={currentPage === totalPages || totalPages === 0}
               className="p-1.5 md:px-2 md:py-1 border border-gray-300 rounded-md bg-white disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-50 transition shadow-sm flex items-center justify-center text-indigo-600"

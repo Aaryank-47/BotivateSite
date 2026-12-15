@@ -205,9 +205,8 @@ function Bar({ label, value }) {
   );
 }
 
-function StepCard({ step }) {
-  const d = pct(step.done, step.total);
-  const cells = [
+function stepCells(step) {
+  return [
     ["Total", step.total, ""],
     step.today != null ? ["Today", step.today, ""] : ["Done", step.done, "ok"],
     ["Pending", step.pending, ""],
@@ -215,6 +214,11 @@ function StepCard({ step }) {
       ? ["Overdue", step.overdue, step.overdue > 0 ? "bad" : ""]
       : [step.extra?.label || "Other", step.extra?.value ?? 0, ""],
   ];
+}
+
+function StepCard({ step }) {
+  const d = pct(step.done, step.total);
+  const cells = stepCells(step);
   return (
     <div className="pp-step">
       <div className="pp-step-head">
@@ -237,7 +241,49 @@ function StepCard({ step }) {
   );
 }
 
-function ModuleSection({ mod, half }) {
+/* A module with a single page: no nested page card (it would only repeat the
+   module numbers) — header carries the Open button, body is rings + stats. */
+function CompactModule({ mod }) {
+  const step = mod.steps[0];
+  return (
+    <article className="pp-card pp-module pp-compact">
+      <div className="pp-chead">
+        <div className="pp-mark">{esc(mod.name[0])}</div>
+        <div className="pp-ctitle">
+          <h3>{mod.name}</h3>
+          <small>{mod.subtitle}</small>
+        </div>
+        <button
+          type="button"
+          className="pp-open sm"
+          onClick={step.onOpen}
+          disabled={!step.onOpen}
+          title={`Open ${step.title}`}
+        >
+          Open
+        </button>
+      </div>
+      <div className="pp-cbody pp-cmp">
+        <div className="pp-rings">
+          <Ring value={pct(step.done, step.total)} label="Done %" index={0} />
+          {step.onTime != null && (
+            <Ring value={pct(step.onTime, step.total)} label="On time %" index={1} />
+          )}
+        </div>
+        <div className="pp-stats">
+          {stepCells(step).map(([k, v, tone]) => (
+            <div key={k} className={`pp-stat ${tone}`}>
+              <span>{k}</span>
+              <b>{v}</b>
+            </div>
+          ))}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function ModuleSection({ mod }) {
   const t = mod.steps.reduce(
     (a, s) => ({
       total: a.total + s.total,
@@ -250,10 +296,10 @@ function ModuleSection({ mod, half }) {
     { total: 0, pending: 0, done: 0, overdue: 0, onTime: 0, timed: 0 }
   );
   return (
-    <article className={`pp-card pp-module ${half ? "pp-half" : "pp-wide"}`}>
+    <article className="pp-card pp-module pp-wide">
       <div className="pp-chead">
         <div className="pp-mark">{esc(mod.name[0])}</div>
-        <div>
+        <div className="pp-ctitle">
           <h3>{mod.name}</h3>
           <small>{mod.subtitle}</small>
         </div>
@@ -312,6 +358,36 @@ export default function ProfilePage({
   const [photo, setPhoto] = useState(SAMPLE_PHOTO);
   const [photoMsg, setPhotoMsg] = useState("");
   const fileRef = useRef(null);
+
+  /* The profile card is sticky only when it fits inside the scroll area.
+     If it is taller, sticky would keep its lower part (Employee ID, Role,
+     Joined…) out of view, so it scrolls with the page instead — never an
+     inner scrollbar. Re-checked on every resize of the card or the viewport. */
+  const asideRef = useRef(null);
+  const [asideSticky, setAsideSticky] = useState(false);
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el || typeof window === "undefined") return undefined;
+    const scrollParent = (() => {
+      for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+        if (/(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n;
+      }
+      return null;
+    })();
+    const check = () => {
+      const avail = scrollParent ? scrollParent.clientHeight : window.innerHeight;
+      setAsideSticky(el.offsetHeight + 16 <= avail);
+    };
+    check();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    if (scrollParent) ro?.observe(scrollParent);
+    window.addEventListener("resize", check);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", check);
+    };
+  }, []);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [leaves, setLeaves] = useState([]);
   const [leaveMsg, setLeaveMsg] = useState("");
@@ -848,7 +924,7 @@ export default function ProfilePage({
 
       <div className="pp-wrap">
         {/* ------- sidebar profile card ------- */}
-        <aside className="pp-aside">
+        <aside ref={asideRef} className={`pp-aside${asideSticky ? " pp-sticky" : ""}`}>
           <div className="pp-cover" />
           <div className="pp-ring">
             <img
@@ -936,13 +1012,25 @@ export default function ProfilePage({
               <div className="pp-empty">No modules assigned to you yet.</div>
             ) : (
               (() => {
-                /* small modules (<=2 pages) pair up side by side; a lone one goes full width */
-                const smallIds = modules.filter((m) => m.steps.length <= 2).map((m) => m.id);
-                const pairable = smallIds.length - (smallIds.length % 2);
-                const halfIds = new Set(smallIds.slice(0, pairable));
-                return modules.map((m) => (
-                  <ModuleSection key={m.id} mod={m} half={halfIds.has(m.id)} />
-                ));
+                /* single-page modules share one auto-fit row of compact cards
+                   (placed where the first of them appears); multi-page modules
+                   keep the full-width summary + pages layout */
+                const single = modules.filter((m) => m.steps.length === 1);
+                const out = [];
+                modules.forEach((m) => {
+                  if (m.steps.length !== 1) {
+                    out.push(<ModuleSection key={m.id} mod={m} />);
+                  } else if (m === single[0]) {
+                    out.push(
+                      <div key="pp-compact-row" className="pp-cgrid">
+                        {single.map((c) => (
+                          <CompactModule key={c.id} mod={c} />
+                        ))}
+                      </div>
+                    );
+                  }
+                });
+                return out;
               })()
             )}
           </section>
@@ -1152,16 +1240,17 @@ const PP_CSS = `
   --grad:linear-gradient(135deg,#4f6df5,#389cfb 55%,#4fd0ee);
   font-family:Montserrat,system-ui,sans-serif;color:var(--ink);line-height:1.5;
 }
-.pp-root{width:100%;max-width:100%;min-width:0;overflow-x:hidden;container-type:inline-size}
+.pp-root{width:100%;max-width:100%;min-width:0;overflow-x:hidden;container:pproot/inline-size}
 .pp-root *{box-sizing:border-box}
 .pp-root img{max-width:100%}
 .pp-wrap>*,.pp-main>*,.pp-card,.pp-panel{min-width:0}
 .pp-wrap{display:grid;width:100%;grid-template-columns:minmax(260px,330px) minmax(0,1fr);gap:clamp(18px,2.5vw,36px);align-items:start}
 
 /* aside */
-.pp-aside{width:100%;position:sticky;top:8px;border:1px solid var(--line);background:var(--panel);
+.pp-aside{width:100%;position:relative;border:1px solid var(--line);background:var(--panel);
   border-radius:28px;padding:0 24px 28px;text-align:center;overflow:hidden;
   box-shadow:0 8px 28px rgba(55,90,200,.09)}
+.pp-aside.pp-sticky{position:sticky;top:8px}
 .pp-cover{height:110px;margin:0 -24px;background:var(--grad)}
 .pp-ring{width:168px;height:168px;margin:-62px auto 12px;border-radius:50%;padding:5px;
   background:var(--grad);box-shadow:0 8px 22px rgba(55,90,200,.25)}
@@ -1191,22 +1280,29 @@ const PP_CSS = `
 .pp-dl dd{margin:0;text-align:right;font-weight:500;min-width:0;overflow-wrap:anywhere}
 
 /* main */
-.pp-main{min-width:0}
+.pp-main{min-width:0;container:ppmain/inline-size}
 .pp-main h2{font-weight:700;font-size:1.5rem;color:var(--deep);margin:0 0 4px}
 .pp-sub{margin:0 0 12px;color:var(--mute)}
-.pp-grid{display:grid;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
-.pp-grid>.pp-wide,.pp-grid>.pp-empty{grid-column:1/-1}
-.pp-half .pp-mbody{grid-template-columns:1fr!important}
-.pp-half .pp-stats{grid-template-columns:repeat(4,1fr)}
-.pp-half .pp-rings{display:none}
-.pp-half .pp-msum{flex-direction:row;align-items:center;gap:10px}
-.pp-half .pp-msum .pp-stats{flex:1}
-.pp-half .pp-msum .pp-rings{display:flex;flex:none}
-.pp-half .pp-stat{padding:5px 8px}
-.pp-half .pp-steps{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
-@container (max-width:1100px){.pp-grid{grid-template-columns:minmax(0,1fr)}}
+.pp-grid{display:grid;width:100%;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+/* compact single-page modules: side by side, wrap when narrow */
+.pp-cgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:14px;min-width:0}
+.pp-cgrid>.pp-card{min-width:0}
+.pp-compact .pp-chead .pp-open{flex:none;margin-left:auto;padding:5px 14px;font-size:.75rem}
+.pp-cmp{display:flex!important;flex-direction:row!important;flex-wrap:wrap;align-items:stretch;
+  gap:10px!important;padding:14px 16px!important;flex:1}
+.pp-cmp .pp-rings{flex:none}
+.pp-cmp .pp-rcard{min-width:84px}
+.pp-cmp .pp-stats{flex:1 1 260px;min-width:0;grid-template-columns:repeat(4,minmax(0,1fr));align-content:center}
+.pp-cmp .pp-stat{display:flex;flex-direction:column;justify-content:center}
+@container ppcard (max-width:440px){
+  .pp-cmp .pp-rings{width:100%}
+  .pp-cmp .pp-stats{flex-basis:100%;grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 /* compact module layout: summary column on the left, page cards fill the rest */
+.pp-module{container:ppcard/inline-size}
 .pp-module .pp-chead{padding:10px 16px;gap:10px}
+.pp-ctitle{flex:1;min-width:0}
+.pp-module .pp-stat{min-width:0}
 .pp-module .pp-mark{width:34px;height:34px;font-size:.95rem}
 .pp-module .pp-chead h3{font-size:1rem}
 .pp-module .pp-chead small{font-size:.75rem}
@@ -1224,7 +1320,7 @@ const PP_CSS = `
 .pp-module .pp-rcard>span{font-size:.65rem;text-align:center;line-height:1.2}
 .pp-mright{min-width:0;display:flex;flex-direction:column}
 .pp-module .pp-steps-title{margin:0 0 8px;font-size:.68rem}
-.pp-module .pp-steps{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;flex:1;align-content:start}
+.pp-module .pp-steps{grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:8px;flex:1;align-content:start}
 .pp-module .pp-step{padding:9px 10px;border-radius:12px}
 .pp-module .pp-step-head{margin-bottom:5px}
 .pp-module .pp-step-cells{margin-bottom:5px}
@@ -1232,7 +1328,12 @@ const PP_CSS = `
 .pp-module .pp-sb p{margin:0 0 2px;font-size:.7rem}
 .pp-module .pp-sb{margin-top:3px}
 .pp-module .pp-tr{height:5px}
-@container (max-width:900px){.pp-mbody{grid-template-columns:minmax(0,1fr)!important}}
+@container ppcard (max-width:640px){.pp-mbody{grid-template-columns:minmax(0,1fr)!important}}
+@container ppcard (max-width:480px){
+  .pp-mbody{padding:10px 12px!important}
+  .pp-msum .pp-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pp-module .pp-steps{grid-template-columns:minmax(0,1fr)}
+}
 .pp-steps-title{margin:18px 0 10px;font-size:.78rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
 .pp-steps{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:12px}
 .pp-step{border:1px solid var(--line);background:var(--soft);border-radius:14px;padding:12px}
@@ -1358,23 +1459,17 @@ const PP_CSS = `
 .pp-lcancel{font:600 .72rem Montserrat,system-ui,sans-serif;color:#b8342b;background:#fff;
   border:1px solid #f1b8b3;border-radius:99px;padding:2px 10px;cursor:pointer}
 
-@container (max-width:1100px){.pp-lower{grid-template-columns:minmax(0,1fr)}}
-@container (max-width:900px){
+@container ppmain (max-width:820px){.pp-lower{grid-template-columns:minmax(0,1fr)}}
+@container pproot (max-width:900px){
   .pp-wrap{grid-template-columns:minmax(0,1fr)}
-  .pp-aside{position:static}
-  .pp-grid{grid-template-columns:minmax(0,1fr)}
+  .pp-aside.pp-sticky{position:relative;top:auto}
 }
-@container (max-width:600px){
+@container pproot (max-width:600px){
   .pp-aside{border-radius:20px;padding:0 16px 20px}
   .pp-cover{margin:0 -16px;height:90px}
   .pp-ring{width:132px;height:132px;margin-top:-50px}
   .pp-aside h1{font-size:1.3rem}
   .pp-main h2{font-size:1.25rem}
-  .pp-mbody{padding:10px 12px!important}
-  .pp-half .pp-msum{flex-direction:column;align-items:stretch}
-  .pp-half .pp-msum .pp-rings{display:flex}
-  .pp-half .pp-stats,.pp-module .pp-stats{grid-template-columns:repeat(2,1fr)}
-  .pp-module .pp-steps,.pp-half .pp-steps{grid-template-columns:minmax(0,1fr)}
   .pp-li{padding:10px 8px;gap:8px}
   .pp-qgrid{padding:10px;gap:8px}
   .pp-hlist{padding:10px}

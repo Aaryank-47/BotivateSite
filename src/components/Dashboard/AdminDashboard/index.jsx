@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import React, { useState, useEffect, lazy, Suspense } from "react";
 import { motion } from "framer-motion";
 import {
   Users,
@@ -26,45 +26,56 @@ import {
   ChevronDown,
 } from "lucide-react";
 import Button from "../../ui/Button";
-import AssignTaskForm from "../AssignTaskForm";
-import TaskList from "../TaskList";
-import TroubleShootPage from "../TroubleShootPage";
-import TasksTable from "../TaskTable";
-import DashboardCharts from "../DashboardCharts";
-import AiHelperPage from "../AiHelper"; // Adjust the path if needed
-import ReportsPage from "../Report";
-import UserAccess from "../UserAccess";
-import AddUser from "../Settings/AddUser";
-import AddCompany from "../Settings/AddCompany";
-import HolidaysPage from "../Holidays";
-import DelegationForm from "../DelegationForm";
-import DelegationTasks from "../DelegationTasks";
-import PCPage from "../PCPage";
-import AssignTester from "../AssignTester";
-import Tester from "../Tester/Tester";
-import ApprovalForDelivery from "../ApprovalForDelivery";
-import InformToCustomer from "../InformToCustomer";
-import CompanyProfile from "../CompanyProfile";
-import SystemApprovals from "../SystemApprovals";
-import ChecklistAssign from "../ChecklistAssign";
-import ChecklistPending from "../ChecklistPending";
-import OrderList from "../OrderList";
-import CompanySystemsPage from "../CompanySystemsPage";
-import CompanyTasksPage from "../CompanyTasksPage";
-import SystemTasksPage from "../SystemTasksPage";
-import MeetingTrainingPage from "../Meeting";
-import MISTasksPage from "../MISTasks";
-import AutorocketTasks from "../AutorocketTasks";
 import supabase from "../../../supabaseClient";
-import OverviewContent from "./OverviewContent";
-import ProfilePage from "../ProfilePage";
-import CompanyDashboardPage from "../CompanyDashboardPage";
-import LeaveApprovals from "../LeaveApprovals";
 import {
-  fetchSupabaseData,
+  fetchAllUserTaskRows,
+  isExtraAssigneeRow,
   determineUserRole,
   processTeamDataFromSupabase,
 } from "./helpers";
+const AssignTaskForm = lazy(() => import("../AssignTaskForm"));
+const TaskList = lazy(() => import("../TaskList"));
+const TroubleShootPage = lazy(() => import("../TroubleShootPage"));
+const TasksTable = lazy(() => import("../TaskTable"));
+const DashboardCharts = lazy(() => import("../DashboardCharts"));
+const AiHelperPage = lazy(() => import("../AiHelper"));
+const ReportsPage = lazy(() => import("../Report"));
+const UserAccess = lazy(() => import("../UserAccess"));
+const AddUser = lazy(() => import("../Settings/AddUser"));
+const AddCompany = lazy(() => import("../Settings/AddCompany"));
+const HolidaysPage = lazy(() => import("../Holidays"));
+const DelegationForm = lazy(() => import("../DelegationForm"));
+const DelegationTasks = lazy(() => import("../DelegationTasks"));
+const PCPage = lazy(() => import("../PCPage"));
+const AssignTester = lazy(() => import("../AssignTester"));
+const Tester = lazy(() => import("../Tester/Tester"));
+const ApprovalForDelivery = lazy(() => import("../ApprovalForDelivery"));
+const InformToCustomer = lazy(() => import("../InformToCustomer"));
+const CompanyProfile = lazy(() => import("../CompanyProfile"));
+const SystemApprovals = lazy(() => import("../SystemApprovals"));
+const ChecklistAssign = lazy(() => import("../ChecklistAssign"));
+const ChecklistPending = lazy(() => import("../ChecklistPending"));
+const OrderList = lazy(() => import("../OrderList"));
+const CompanySystemsPage = lazy(() => import("../CompanySystemsPage"));
+const CompanyTasksPage = lazy(() => import("../CompanyTasksPage"));
+const SystemTasksPage = lazy(() => import("../SystemTasksPage"));
+const MeetingTrainingPage = lazy(() => import("../Meeting"));
+const MISTasksPage = lazy(() => import("../MISTasks"));
+const AutorocketTasks = lazy(() => import("../AutorocketTasks"));
+const MISDashboard = lazy(() => import("../MISDashboard"));
+const OverviewContent = lazy(() => import("./OverviewContent"));
+const ProfilePage = lazy(() => import("../ProfilePage"));
+const CompanyDashboardPage = lazy(() => import("../CompanyDashboardPage"));
+const LeaveApprovals = lazy(() => import("../LeaveApprovals"));
+
+// Tabs with their own page; any other tab (and "overview") shows the Overview content.
+const CONTENT_TABS = new Set(["add-company", "add-user", "ai-helper", "approval-delivery", "assign-task", "assign-tester", "autorocket-tasks", "checklist-assign", "checklist-pending", "company-profile", "company-systems", "company-tasks", "completed-tasks", "delegation-form", "delegation-tasks", "holidays", "inform-customer", "leave-approvals", "meeting", "mis-dashboard", "mis-tasks", "my-profile", "order-list", "pc-page", "pending-tasks", "reports", "system-approvals", "system-tasks", "tasks-table", "tester", "troubleshoot", "user-access"]);
+
+const PageLoader = () => (
+  <div className="flex items-center justify-center py-16">
+    <div className="w-6 h-6 border-2 border-blue-500 rounded-full animate-spin border-t-transparent" />
+  </div>
+);
 
 // Main AdminDashboard Component
 export default function AdminDashboard({
@@ -157,31 +168,52 @@ export default function AdminDashboard({
   }, [username, user?.userId, user?.id, userFilterData?.userId]);
 
 
+  // The bulk task rows (every user_tasks row) are only used by the Overview page, so they are
+  // loaded only when Overview is shown. Other pages fetch their own data and no longer wait
+  // behind this download. Revisiting Overview shows the rows already loaded and refreshes quietly.
+  const showsOverview = activeTab === "overview" || !CONTENT_TABS.has(activeTab);
+  const needsBulkData = showsOverview && userRole !== "company";
+  const bulkLoadedRef = React.useRef(false);
+
   useEffect(() => {
+    fetchTaskCounts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userRole, companyData, userFilterData]);
+
+  useEffect(() => {
+    bulkLoadedRef.current = false;
+  }, [userRole, companyData, userFilterData]);
+
+  useEffect(() => {
+    if (!needsBulkData) {
+      setLoading(false);
+      return;
+    }
+    let alive = true;
     const fetchData = async () => {
-      setLoading(true);
-
+      if (!bulkLoadedRef.current) setLoading(true);
       try {
-        const data = await fetchSupabaseData();
+        const allRows = await fetchAllUserTaskRows();
+        if (!alive) return;
+        const data = (allRows || []).filter((r) => r.task_no != null && !isExtraAssigneeRow(r));
         setSupabaseData(data);
-
-        // 🔥 CHANGED: Now awaiting the async function
-        const processedTeamMembers = await processTeamDataFromSupabase(
-          data,
-          userRole
-        );
+        // team stats count the extra-assignee rows too (that is what they exist for)
+        const processedTeamMembers = await processTeamDataFromSupabase(allRows || [], userRole);
+        if (!alive) return;
         setTeamMembers(processedTeamMembers);
-
-        await fetchTaskCounts();
+        bulkLoadedRef.current = true;
       } catch (error) {
         console.error("Error fetching data from Supabase:", error);
       } finally {
-        setLoading(false);
+        if (alive) setLoading(false);
       }
     };
 
     fetchData();
-  }, [userRole, companyData, userFilterData]);
+    return () => {
+      alive = false;
+    };
+  }, [needsBulkData, userRole, companyData, userFilterData]);
 
   // Fetch task counts from Supabase - OPTIMIZED VERSION
   const fetchTaskCounts = async () => {
@@ -199,16 +231,11 @@ export default function AdminDashboard({
         baseQuery = baseQuery.eq("assigned_member_1", userFilterData.userId);
       }
 
-      // Total tasks
       // "<task_no>-M2/-M3" rows only exist so a 3rd+ assignee is counted for that member;
       // they are not separate tasks, so admin / company totals leave them out.
       const isMember = userRole === "employee" || userRole === "user";
       const hideExtra = (q) => (isMember ? q : q.not("task_no", "like", "%-M_"));
       baseQuery = hideExtra(baseQuery);
-      const { count: totalCount, error: totalError } = await baseQuery;
-      if (totalError) throw totalError;
-      setTotalTask(totalCount || 0);
-
 
       // Pending tasks: status is Pending or In Progress and assigned to a member
       let pendingQuery = supabase
@@ -224,12 +251,7 @@ export default function AdminDashboard({
       } else if ((userRole === "employee" || userRole === "user") && userFilterData?.userId) {
         pendingQuery = pendingQuery.eq("assigned_member_1", userFilterData.userId);
       }
-
       pendingQuery = hideExtra(pendingQuery);
-      const { count: pendingCount, error: pendingError } = await pendingQuery;
-      if (pendingError) throw pendingError;
-      setPendingTask(pendingCount || 0);
-
 
       // Completed tasks
       let completeQuery = supabase
@@ -242,13 +264,16 @@ export default function AdminDashboard({
       } else if ((userRole === "employee" || userRole === "user") && userFilterData?.userId) {
         completeQuery = completeQuery.eq("assigned_member_1", userFilterData.userId);
       }
-
       completeQuery = hideExtra(completeQuery);
-      const { count: completeCount, error: completeError } = await completeQuery;
-      if (completeError) throw completeError;
-      setCompleteTask(completeCount || 0);
 
-
+      // all three counts at once (they used to run one after another)
+      const [totalRes, pendingRes, completeRes] = await Promise.all([baseQuery, pendingQuery, completeQuery]);
+      if (totalRes.error) throw totalRes.error;
+      if (pendingRes.error) throw pendingRes.error;
+      if (completeRes.error) throw completeRes.error;
+      setTotalTask(totalRes.count || 0);
+      setPendingTask(pendingRes.count || 0);
+      setCompleteTask(completeRes.count || 0);
     } catch (error) {
       console.error("Error fetching task counts:", error);
     }
@@ -344,6 +369,12 @@ export default function AdminDashboard({
 
     if (activeTab === "mis-tasks") {
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["mis-tasks"];
+    }
+
+    if (activeTab === "mis-dashboard") {
+      if (role === "company") return false;
+      if (currentPermObj && currentPermObj["mis-dashboard"] === false) return false;
+      return role === "admin" || role === "superadmin" || !!currentPermObj?.["mis-dashboard"];
     }
 
     if (activeTab === "autorocket-tasks") {
@@ -635,6 +666,8 @@ export default function AdminDashboard({
         );
       case "autorocket-tasks":
         return <AutorocketTasks />;
+      case "mis-dashboard":
+        return <MISDashboard user={user} userRole={userRole} userFilterData={userFilterData} />;
       case "order-list":
         return <OrderList userRole={userRole} user={user} setActiveTab={setActiveTab} setSelectedCompanyId={setSelectedCompanyId} />;
       case "company-systems":
@@ -679,7 +712,10 @@ export default function AdminDashboard({
       )}
 
       {/* Main Content */}
-      <main className="flex-1 min-h-0 overflow-auto">{renderContent()}</main>
+      <main className="flex-1 min-h-0 overflow-auto">
+        {/* each page is its own JS chunk, downloaded the first time it is opened */}
+        <Suspense fallback={<PageLoader />}>{renderContent()}</Suspense>
+      </main>
 
       {/* User Tasks Modal - Only for admin */}
       {showUserModal && selectedUser && (userRole === "admin" || userRole === "superadmin") && (

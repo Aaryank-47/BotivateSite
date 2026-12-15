@@ -302,6 +302,7 @@ function CompanyDetailModal({ detail, onClose }) {
               <button
                 type="button"
                 onClick={onClose}
+                data-modal-close
                 className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
                 aria-label="Close"
               >
@@ -764,14 +765,7 @@ export default function ReportTable({ stats, reportsData, exportToCSV, exportToP
     return buildCompanyDetail(selectedCompany, reportsData, persons)
   }, [selectedCompany, reportsData, stats.companyPersonDistribution])
 
-  useEffect(() => {
-    if (!selectedCompany) return
-    const onKey = (e) => {
-      if (e.key === "Escape") setSelectedCompany(null)
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [selectedCompany])
+  // Esc on the company pop-up is handled app-wide by utils/keyboardManager (data-modal-close).
 
   // Sorted (company, persons) entries backing the table - same ordering as before migration
   const sortedCompanies = useMemo(

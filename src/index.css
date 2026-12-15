@@ -81,3 +81,26 @@ main *::-webkit-scrollbar-thumb:hover { background: #a8a29e; }
 main *::-webkit-scrollbar-track { background: transparent; }
 
 button { -webkit-tap-highlight-color: transparent; }
+
+/* ---- Keyboard control (src/utils/keyboardManager.js) ---- */
+/* highlighted table row */
+tr[data-kbd-row] {
+  outline: 2px solid #6366f1;
+  outline-offset: -2px;
+  scroll-margin-top: 48px;
+  scroll-margin-bottom: 48px;
+}
+tr[data-kbd-row] > td {
+  background-color: #eef2ff !important;
+}
+/* highlighted dropdown option */
+[data-kbd-active] {
+  background-color: #eef2ff !important;
+  color: #4338ca !important;
+  outline: 2px solid #a5b4fc;
+  outline-offset: -2px;
+}
+/* pop-up roots that receive focus only so Esc / Tab work */
+[data-kbd-focus-root]:focus {
+  outline: none;
+}

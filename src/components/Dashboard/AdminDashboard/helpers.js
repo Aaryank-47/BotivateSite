@@ -1,68 +1,76 @@
 import supabase from "../../../supabaseClient";
+import { pageAllOrThrow } from "../../../utils/pageAll";
 
-// Fetch data from Supabase
-export const fetchSupabaseData = async () => {
+// Lookup maps used to attach company / system / member names to task rows on the client.
+// Embedding these joins in the task query made PostgREST build ~9.6 MB of JSON (1.3 s even in
+// parallel); plain rows + two small lookups are ~2x lighter and ~3x faster.
+const fetchNameLookups = async () => {
+  const [users, systems] = await Promise.all([
+    pageAllOrThrow(() =>
+      supabase.from("users").select("id, name, username, company_name").order("id", { ascending: true })
+    ),
+    pageAllOrThrow(() => supabase.from("systems").select("id, name").order("id", { ascending: true })),
+  ]);
+  return {
+    users: new Map(users.map((u) => [String(u.id), u])),
+    systems: new Map(systems.map((x) => [String(x.id), x])),
+  };
+};
+
+/** "<task_no>-M2/-M3" rows only exist so a 3rd+ assignee is counted for that member. */
+export const isExtraAssigneeRow = (row) => /-M.$/.test(String(row?.task_no || ""));
+
+/**
+ * Every user_tasks row (including -M_ extra-assignee rows), shaped like the old joined query.
+ * Use fetchSupabaseData for the task list without the extra-assignee rows.
+ */
+export const fetchAllUserTaskRows = async () => {
   try {
-    let allData = [];
-    let from = 0;
-    const limit = 1000; // PostgREST caps one response at 1000 rows
-    let keepFetching = true;
+    const [rows, lookups] = await Promise.all([
+      pageAllOrThrow(() => supabase.from("user_tasks").select("*").order("id", { ascending: true })),
+      fetchNameLookups(),
+    ]);
 
-    while (keepFetching) {
-      const { data, error } = await supabase
-        .from("user_tasks")
-        .select(`
-          *,
-          company:users!user_tasks_company_id_fkey ( id, name, company_name ),
-          systems ( id, name ),
-          assigned_member:users!user_tasks_assigned_member_1_fkey ( id, name, username ),
-          assigned_by_user:users!user_tasks_assigned_by_fkey ( id, name, username )
-        `)
-        .not("task_no", "like", "%-M_") // extra-assignee rows are not separate tasks
-        .order("id", { ascending: true })
-        .range(from, from + limit - 1);
+    const userRef = (id, fields) => {
+      const u = id != null ? lookups.users.get(String(id)) : null;
+      if (!u) return null;
+      return Object.fromEntries(fields.map((f) => [f, u[f] ?? null]));
+    };
 
-      if (error) throw error;
-
-      if (data && data.length > 0) {
-        const normalized = data.map((row) => ({
-          ...row,
-          party_name:
-            row.company?.company_name ||
-            row.company?.name ||
-            row.companies?.name ||
-            row.party_name ||
-            "",
-          system_name: row.systems?.name || row.system_name || "",
-          team_member_name:
-            row.assigned_member?.name ||
-            row.assigned_member?.username ||
-            row.team_member_name ||
-            "",
-          type_of_system: row.type_of_work || row.type_of_system || "",
-          status_of_system: row.status || "",
-          // legacy FMS-style fields still read by the company dashboard table
-          actual3: row.status === "Completed" ? (row.completed_at || true) : null,
-          employee_name_1: row.assigned_member?.name || row.assigned_member?.username || "",
-          priority_in_customer: row.priority || row.priority_in_customer || null,
-        }));
-        allData = [...allData, ...normalized];
-        from += limit;
-      }
-
-      if (!data || data.length < limit) {
-        keepFetching = false;
-      }
-    }
-
-    return allData;
+    return rows.map((row) => {
+      const company = userRef(row.company_id, ["id", "name", "company_name"]);
+      const sys = row.system_id != null ? lookups.systems.get(String(row.system_id)) || null : null;
+      const assigned_member = userRef(row.assigned_member_1, ["id", "name", "username"]);
+      const assigned_by_user = userRef(row.assigned_by, ["id", "name", "username"]);
+      return {
+        ...row,
+        company,
+        systems: sys ? { id: sys.id, name: sys.name } : null,
+        assigned_member,
+        assigned_by_user,
+        party_name: company?.company_name || company?.name || row.party_name || "",
+        system_name: sys?.name || row.system_name || "",
+        team_member_name: assigned_member?.name || assigned_member?.username || row.team_member_name || "",
+        type_of_system: row.type_of_work || row.type_of_system || "",
+        status_of_system: row.status || "",
+        // legacy FMS-style fields still read by the company dashboard table
+        actual3: row.status === "Completed" ? (row.completed_at || true) : null,
+        employee_name_1: assigned_member?.name || assigned_member?.username || "",
+        priority_in_customer: row.priority || row.priority_in_customer || null,
+      };
+    });
   } catch (error) {
     console.error("Error fetching Supabase user_tasks data:", error);
-    return [];
   }
 };
 
-// Role detection — company must win when companyData is present
+// Fetch data from Supabase (user_tasks without the extra-assignee rows, which are not separate tasks)
+export const fetchSupabaseData = async () => {
+  const rows = await fetchAllUserTaskRows();
+  // same as the old SQL `task_no NOT LIKE '%-M_'`, which also left out rows without a task_no
+  return rows ? rows.filter((r) => r.task_no != null && !isExtraAssigneeRow(r)) : rows;
+};
+
 export const determineUserRole = (username, userFilterData, companyData) => {
   // Resolve role from session / cookie FIRST so superadmin is not collapsed to admin
   const readSessionRole = () => {
@@ -713,7 +721,7 @@ const fetchAllTeamNames = async () => {
 /**
  * Process team data for the Team Overview section.
  * Optimized: fetches only needed columns, batches team name lookups.
- * @param {Array} _supabaseData - unused (kept for backward compat), does its own lean fetch
+ * @param {Array} _supabaseData - rows from fetchSupabaseData (fetched here only when not given)
  * @param {string} userRole - "admin", "user", or "company"
  * @returns {Promise<Array>} Processed team member data
  */
@@ -724,47 +732,42 @@ export const processTeamDataFromSupabase = async (_supabaseData, userRole = "adm
     return [];
   }
 
-  // OPTIMIZATION 1: Fetch all columns needed using pagination to bypass 5000 row limit
-  let leanData = [];
-  let from = 0;
-  const limit = 5000;
-  let keepFetching = true;
-
-  while (keepFetching) {
-    const { data: pageData, error } = await supabase
-      .from("user_tasks")
-      .select(`
-        id, given_date, status, completed_at, assigned_at, type_of_work,
-        expected_date_to_close,
-        assigned_member:users!user_tasks_assigned_member_1_fkey ( id, name, username )
-      `)
-      .range(from, from + limit - 1);
-
-    if (error) {
+  // Reuse the rows the dashboard already loaded (fetchSupabaseData); fetch only if not given.
+  // (The old separate fetch asked for 5000 rows per page but PostgREST returns at most 1000,
+  // so it silently counted only the first 1000 tasks.)
+  let sourceRows = Array.isArray(_supabaseData) && _supabaseData.length ? _supabaseData : null;
+  if (!sourceRows) {
+    try {
+      sourceRows = await pageAllOrThrow(() =>
+        supabase
+          .from("user_tasks")
+          .select(`
+            id, given_date, status, completed_at, assigned_at, type_of_work,
+            expected_date_to_close,
+            assigned_member:users!user_tasks_assigned_member_1_fkey ( id, name, username )
+          `)
+          .order("id", { ascending: true })
+      );
+    } catch (error) {
       console.error("Error fetching team data:", error);
       return [];
     }
-
-    if (pageData && pageData.length > 0) {
-      const normalized = pageData.map((row) => ({
-        ...row,
-        team_member_name:
-          row.assigned_member?.name ||
-          row.assigned_member?.username ||
-          "",
-        // Map old FMS completion flags to new status field for downstream logic
-        actual3: row.status === "Completed" ? (row.completed_at || row.given_date) : null,
-        actual1: row.assigned_at || row.given_date || null,
-        planned3: row.given_date || null,
-      }));
-      leanData = [...leanData, ...normalized];
-      from += limit;
-    }
-
-    if (!pageData || pageData.length < limit) {
-      keepFetching = false;
-    }
   }
+  const leanData = sourceRows.map((row) => ({
+    id: row.id,
+    given_date: row.given_date,
+    status: row.status,
+    completed_at: row.completed_at,
+    assigned_at: row.assigned_at,
+    type_of_work: row.type_of_work,
+    expected_date_to_close: row.expected_date_to_close,
+    assigned_member: row.assigned_member,
+    team_member_name: row.assigned_member?.name || row.assigned_member?.username || "",
+    // Map old FMS completion flags to new status field for downstream logic
+    actual3: row.status === "Completed" ? (row.completed_at || row.given_date) : null,
+    actual1: row.assigned_at || row.given_date || null,
+    planned3: row.given_date || null,
+  }));
 
   // OPTIMIZATION 2: Batch fetch ALL team names in one query (not N+1)
   const teamNameLookup = await fetchAllTeamNames();

@@ -92,6 +92,7 @@ export default function Combobox({
 
   const handleKeyDown = (e) => {
     if (e.key === "Escape") {
+      if (open) e.preventDefault(); // close only the list, not the pop-up around it
       setOpen(false);
       inputRef.current?.blur();
     }
@@ -114,6 +115,9 @@ export default function Combobox({
         disabled={disabled}
         placeholder={placeholder}
         autoComplete="off"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open && !disabled}
         onFocus={handleFocus}
         onChange={handleInput}
         onKeyDown={handleKeyDown}
@@ -146,10 +150,10 @@ export default function Combobox({
       </button>
 
       {open && !disabled && (
-        <div className="absolute z-50 w-full mt-1 overflow-hidden bg-white border border-gray-200 rounded-lg shadow-lg max-h-56">
+        <div data-kbd-menu className="absolute z-50 w-full mt-1 overflow-hidden bg-white border border-gray-200 rounded-lg shadow-lg max-h-56">
           <div className="sticky top-0 flex items-center gap-2 px-3 py-2 text-xs text-gray-400 bg-gray-50 border-b border-gray-100">
             <Search className="w-3.5 h-3.5" />
-            <span>Type to filter · click to select</span>
+            <span>Type to filter · ↑↓ + Enter or click to select</span>
           </div>
           <ul className="overflow-y-auto max-h-48 py-1">
             {filtered.length === 0 ? (
@@ -168,6 +172,8 @@ export default function Combobox({
                   <li key={String(opt.value)}>
                     <button
                       type="button"
+                      data-kbd-option
+                      tabIndex={-1}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => handleSelect(opt)}
                       className={`w-full text-left px-4 py-2.5 text-sm transition-colors ${

@@ -6,6 +6,7 @@
 import supabase from "../supabaseClient";
 import { requestCountsRefresh } from "../utils/sidebarCounts";
 import { safeToISO } from "../utils/dateFormatters";
+import { pageAllRows } from "../utils/pageAll";
 import {
   getMisTaskCycleInfo,
   firstOccurrenceOnOrAfter,
@@ -320,15 +321,15 @@ export const fetchTasksWithSubtasks = async (select, applyFilters = (q) => q) =>
  * Pages through a Supabase/PostgREST query in chunks of `pageSize` (PostgREST caps a single
  * response at 1000 rows). `buildQuery()` must return a fresh query with deterministic `.order()`.
  */
-const pageAllRows = async (buildQuery, pageSize = 1000) => {
-  const rows = [];
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
-    if (error) return { data: null, error };
-    rows.push(...(data || []));
-    if (!data || data.length < pageSize) break;
-  }
-  return { data: rows, error: null };
+// pageAllRows (parallel paging) lives in utils/pageAll.js
+
+/** id/name/username of every user, read alongside the main query instead of after it. */
+const fetchUserNames = async () => {
+  const { data, error } = await pageAllRows(() =>
+    supabase.from("users").select("id, name, username").order("id", { ascending: true })
+  );
+  if (error) throw error;
+  return data || [];
 };
 
 /**
@@ -724,6 +725,7 @@ export const SIDEBAR_PAGE_OPTIONS = [
   { key: "meeting", label: "Meeting (Training & SOP)" },
   { key: "holidays", label: "Holidays" },
   { key: "autorocket-tasks", label: "Autorocket Tasks" },
+  { key: "mis-dashboard", label: "MIS Dashboard" },
   { key: "leave-approvals", label: "Leave Approvals" },
   { key: "company-systems", label: "My Systems (Company)" },
   { key: "company-tasks", label: "Task Overview (Company)" },
@@ -1429,35 +1431,25 @@ export const fetchChecklistTasks = async ({ includeInactiveCompleted = false } =
   // Primary path: materialized checklist_occurrences (preserves all missed & completed dates)
   try {
     await syncTaskOccurrences();
-    const { data: occRows, error: occErr } = await pageAllRows(() =>
-      supabase
-        .from("checklist_occurrences")
-        .select(
-          `
+    // occurrences and user names are read at the same time (names used to wait for the rows)
+    const [{ data: occRows, error: occErr }, usersData] = await Promise.all([
+      pageAllRows(() =>
+        supabase
+          .from("checklist_occurrences")
+          .select(
+            `
         *,
         checklist:checklist_tasks!checklist_task_id(*)
       `
-        )
-        .order("due_date", { ascending: true })
-        .order("id", { ascending: true })
-    );
+          )
+          .order("due_date", { ascending: true })
+          .order("id", { ascending: true })
+      ),
+      fetchUserNames().catch(() => []),
+    ]);
 
     if (!occErr && Array.isArray(occRows)) {
-      const userIds = [
-        ...new Set(
-          occRows
-            .map((o) => o.assigned_to ?? o.checklist?.assigned_to)
-            .filter(Boolean)
-        ),
-      ];
-      let userMap = new Map();
-      if (userIds.length > 0) {
-        const { data: usersData } = await supabase
-          .from("users")
-          .select("id, name, username")
-          .in("id", userIds);
-        userMap = new Map((usersData || []).map((u) => [Number(u.id), u]));
-      }
+      const userMap = new Map((usersData || []).map((u) => [Number(u.id), u]));
 
       return occRows
         .filter((o) => {
@@ -1659,18 +1651,21 @@ export const fetchWeeklyCalls = async ({ includeInactiveCompleted = false } = {}
   // Primary path: materialized weekly_call_occurrences (preserves past missed & completed weeks)
   try {
     await syncTaskOccurrences();
-    const { data: occRows, error: occErr } = await pageAllRows(() =>
-      supabase
-        .from("weekly_call_occurrences")
-        .select(
-          `
+    const [{ data: occRows, error: occErr }, allUserNames] = await Promise.all([
+      pageAllRows(() =>
+        supabase
+          .from("weekly_call_occurrences")
+          .select(
+            `
         *,
         weekly_call:weekly_calls!weekly_call_id(*)
       `
-        )
-        .order("due_date", { ascending: true })
-        .order("id", { ascending: true })
-    );
+          )
+          .order("due_date", { ascending: true })
+          .order("id", { ascending: true })
+      ),
+      fetchUserNames().catch(() => null),
+    ]);
 
     if (!occErr && Array.isArray(occRows)) {
       // An occurrence handed to someone else (e.g. leave task transfer) carries its own
@@ -1689,10 +1684,13 @@ export const fetchWeeklyCalls = async ({ includeInactiveCompleted = false } = {}
       ];
       let callerById = new Map();
       if (overriddenIds.length) {
-        const { data: cu } = await supabase
-          .from("users")
-          .select("id, name, username")
-          .in("id", overriddenIds);
+        let cu = allUserNames;
+        if (!cu) {
+          ({ data: cu } = await supabase
+            .from("users")
+            .select("id, name, username")
+            .in("id", overriddenIds));
+        }
         callerById = new Map((cu || []).map((u) => [String(u.id), u.name || u.username]));
       }
       return occRows
@@ -1857,6 +1855,11 @@ async function fetchCompanyManagerLookup() {
 }
 
 export const fetchOrders = async () => {
+  // orders and the manager lookup are read at the same time
+  const lookupP = fetchCompanyManagerLookup().then(
+    (v) => ({ v }),
+    (e) => ({ e })
+  );
   const { data: orders, error } = await supabase
     .from("orders")
     .select("*")
@@ -1866,7 +1869,9 @@ export const fetchOrders = async () => {
   if (rows.length === 0) return [];
 
   try {
-    const { userById, companyByParty } = await fetchCompanyManagerLookup();
+    const lookup = await lookupP;
+    if (lookup.e) throw lookup.e;
+    const { userById, companyByParty } = lookup.v;
     return rows.map((o) => {
       const key = String(o.party_name || "").trim().toLowerCase();
       const comp = companyByParty.get(key);
@@ -1960,7 +1965,7 @@ export const createOrder = async (payload) => {
 
 // ─── MIS Tasks ───────────────────────────────────────────────────────────────
 
-export const ensureOrderMISTasksSynced = async () => {
+const runOrderMISTasksSync = async () => {
   try {
     // 1. Resolve each order's Account Manager from its company row (users.account_manager_id)
     const [{ data: allOrders }, { companyByParty }] = await Promise.all([
@@ -2070,6 +2075,20 @@ export const ensureOrderMISTasksSynced = async () => {
   } catch (err) {
     console.warn("Auto-sync of MIS tasks across orders failed:", err);
   }
+};
+
+// Every MIS page load used to re-read all orders + MIS tasks to look for missing rows.
+// Now: at most once a minute, and concurrent callers share one run (force skips the minute wait).
+let _lastMisSyncAt = 0;
+let _inflightMisSync = null;
+export const ensureOrderMISTasksSynced = (force = false) => {
+  if (_inflightMisSync) return _inflightMisSync;
+  if (!force && Date.now() - _lastMisSyncAt < 60_000) return Promise.resolve();
+  _inflightMisSync = runOrderMISTasksSync().finally(() => {
+    _lastMisSyncAt = Date.now();
+    _inflightMisSync = null;
+  });
+  return _inflightMisSync;
 };
 
 export const fetchMISTasks = async ({
@@ -2352,6 +2371,9 @@ export const fetchMISOccurrences = async ({
     );
   }
 
+  // the occurrence sync runs while the user / order lookups below load (it used to wait for them)
+  const occurrenceSyncP = syncTaskOccurrences();
+
   let resolvedUserId = userId ? Number(userId) : null;
   if (!resolvedUserId && username) {
     try {
@@ -2412,7 +2434,7 @@ export const fetchMISOccurrences = async ({
       : null;
 
   try {
-    await syncTaskOccurrences();
+    await occurrenceSyncP;
 
     const buildOccQuery = (withJoins = true) => {
       let q = supabase
@@ -2452,7 +2474,7 @@ export const fetchMISOccurrences = async ({
     }
 
     if (!occErr && Array.isArray(occRows) && occRows.length === 0 && !skipSync) {
-      await ensureOrderMISTasksSynced();
+      await ensureOrderMISTasksSynced(true);
       await syncTaskOccurrences(true);
       const retry = await pageAllRows(() => buildOccQuery(true));
       if (!retry.error && Array.isArray(retry.data)) {

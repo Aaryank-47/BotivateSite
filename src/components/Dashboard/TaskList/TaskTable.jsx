@@ -236,6 +236,12 @@ export default function TaskTable({
           }}
           onChange={onToggleSelectAll}
           onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
+              e.preventDefault()
+              onToggleSelectAll()
+            }
+          }}
           disabled={bulkCompleting}
           title="Select all completable tasks on this page"
           className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer disabled:opacity-50"
@@ -301,6 +307,13 @@ export default function TaskTable({
                   checked={!!selectedIds && selectedIds.has(task.id)}
                   onChange={() => onToggleSelect(task)}
                   onMouseDown={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    // Enter ticks the focused checkbox (like Space)
+                    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
+                      e.preventDefault()
+                      onToggleSelect(task)
+                    }
+                  }}
                   disabled={bulkCompleting}
                   title="Select to update (mark complete) in bulk"
                   className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"

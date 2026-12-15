@@ -60,11 +60,8 @@ export default function FollowupPanel({ row, by, onSaved, onClose }) {
     load();
   }, [load]);
 
-  useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && !saving && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
+  // Esc is handled app-wide by utils/keyboardManager: it presses the close button, which is
+  // disabled while saving, so Esc cannot close mid-save.
 
   const occCol = row.source === "checklist" ? "checklist_occurrence_id" : "weekly_call_occurrence_id";
   const shown = useMemo(
@@ -119,6 +116,7 @@ export default function FollowupPanel({ row, by, onSaved, onClose }) {
           <button
             type="button"
             onClick={onClose}
+            data-modal-close
             disabled={saving}
             title="Close (Esc)"
             className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"

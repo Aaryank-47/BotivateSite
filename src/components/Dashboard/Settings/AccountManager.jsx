@@ -9,7 +9,7 @@ import {
   Settings, Bot, Sparkles, UserPlus, ClipboardList,
   LayoutList, ClipboardCheck, FlaskConical, ShieldCheck,
   Package, CalendarCheck, CalendarDays, Send, FileCheck2,
-  Building2, Lock, User, Rocket, CalendarOff, ArrowRightLeft,
+  Building2, Lock, User, Rocket, CalendarOff, ArrowRightLeft, Gauge,
 } from "lucide-react";
 import TaskHandoverModal from "../shared/TaskHandoverModal";
 import {
@@ -78,6 +78,7 @@ const DEFAULT_PERMISSIONS = {
     "checklist-assign": true,
     "checklist-pending": true,
     "autorocket-tasks": true,
+    "mis-dashboard": true,
     "leave-approvals": true,
     meeting: true,
     holidays: true,
@@ -292,6 +293,13 @@ const PAGE_META = {
     ring: "ring-orange-200",
     iconBg: "bg-orange-100 text-orange-600",
   },
+  "mis-dashboard": {
+    icon: Gauge,
+    blurb: "Weekly / monthly MIS scorecard per person",
+    tint: "from-blue-500/15 to-emerald-500/5",
+    ring: "ring-blue-200",
+    iconBg: "bg-blue-100 text-blue-600",
+  },
   "leave-approvals": {
     icon: CalendarOff,
     blurb: "Approve leave requests & transfer tasks",
@@ -335,6 +343,7 @@ const INTERNAL_USER_PAGES = new Set([
   "checklist-assign",
   "checklist-pending",
   "autorocket-tasks",
+  "mis-dashboard",
   "leave-approvals",
   "meeting",
   "holidays",
@@ -607,11 +616,12 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                     </button>
 
                     {deptDropOpen && (
-                      <div className="absolute z-50 w-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg overflow-hidden">
+                      <div data-kbd-menu className="absolute z-50 w-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg overflow-hidden">
                         {/* Clear option */}
                         {form.department && (
                           <button
                             type="button"
+                            data-kbd-option
                             onClick={() => { set("department", ""); set("department_id", null); setDeptDropOpen(false); }}
                             className="w-full px-3.5 py-2 text-sm text-left text-gray-400 hover:bg-gray-50 italic"
                           >
@@ -627,6 +637,7 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                               <button
                                 key={d.id}
                                 type="button"
+                                data-kbd-option
                                 onClick={() => { set("department", d.name); set("department_id", d.id); setDeptDropOpen(false); }}
                                 className={`w-full px-3.5 py-2 text-sm text-left hover:bg-indigo-50 hover:text-indigo-700 transition ${form.department === d.name ? "bg-indigo-50 text-indigo-700 font-semibold" : "text-gray-700"}`}
                               >
@@ -641,6 +652,7 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                         {!addingDept ? (
                           <button
                             type="button"
+                            data-kbd-option
                             onClick={() => { setAddingDept(true); setNewDeptName(""); }}
                             className="w-full px-3.5 py-2.5 text-sm text-left text-indigo-600 font-semibold hover:bg-indigo-50 flex items-center gap-2 transition"
                           >
@@ -654,10 +666,17 @@ function AccountModal({ kind, mode, initial, editingId, existing, onClose, onSav
                               placeholder="Department name…"
                               value={newDeptName}
                               onChange={(e) => setNewDeptName(e.target.value)}
-                              onKeyDown={(e) => { if (e.key === "Escape") setAddingDept(false); }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") { e.preventDefault(); setAddingDept(false); }
+                                if (e.key === "Enter") {
+                                  e.preventDefault(); // save the department, don't submit the account form
+                                  e.currentTarget.parentElement.querySelector("button[data-save]")?.click();
+                                }
+                              }}
                             />
                             <div className="flex gap-1.5">
                               <button
+                                data-save
                                 type="button"
                                 disabled={savingDept || !newDeptName.trim()}
                                 onClick={async () => {
@@ -1064,7 +1083,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
       // treat undefined as enabled for their target roles, while respecting explicit false.
       const roleDefaults =
         u.role === "admin"
-          ? ["my-profile", "autorocket-tasks", "leave-approvals"]
+          ? ["my-profile", "autorocket-tasks", "leave-approvals", "mis-dashboard"]
           : u.role === "employee" || u.role === "user"
             ? ["my-profile"]
             : [];
@@ -1180,10 +1199,11 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
             </button>
 
             {deptDropOpen && (
-              <div className="absolute z-50 left-0 mt-1 w-56 bg-white border border-gray-200 rounded-xl shadow-xl overflow-hidden">
+              <div data-kbd-menu className="absolute z-50 left-0 mt-1 w-56 bg-white border border-gray-200 rounded-xl shadow-xl overflow-hidden">
                 {/* All departments option */}
                 <button
                   type="button"
+                  data-kbd-option
                   onClick={() => { setDeptFilter("all"); setDeptDropOpen(false); }}
                   className={`w-full px-3.5 py-2.5 text-sm text-left transition ${deptFilter === "all" ? "bg-indigo-50 text-indigo-700 font-semibold" : "text-gray-700 hover:bg-gray-50"}`}
                 >
@@ -1206,6 +1226,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
                       >
                         <button
                           type="button"
+                          data-kbd-option
                           onClick={() => { setDeptFilter(name); setDeptDropOpen(false); }}
                           className={`flex-1 text-sm text-left ${deptFilter === name ? "text-indigo-700 font-semibold" : "text-gray-700"}`}
                         >
@@ -1249,6 +1270,7 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
                 {!addingFilterDept ? (
                   <button
                     type="button"
+                    data-kbd-option
                     onClick={() => { setAddingFilterDept(true); setNewFilterDeptName(""); }}
                     className="w-full px-3.5 py-2.5 text-sm text-left text-indigo-600 font-semibold hover:bg-indigo-50 flex items-center gap-2 transition"
                   >
@@ -1263,8 +1285,11 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
                       value={newFilterDeptName}
                       onChange={(e) => setNewFilterDeptName(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Escape") setAddingFilterDept(false);
-                        if (e.key === "Enter") e.currentTarget.closest("div").querySelector("button[data-save]")?.click();
+                        if (e.key === "Escape") { e.preventDefault(); setAddingFilterDept(false); }
+                        if (e.key === "Enter") {
+                          e.preventDefault(); // save the department, don't pick a dropdown option
+                          e.currentTarget.closest("div").querySelector("button[data-save]")?.click();
+                        }
                       }}
                     />
                     <div className="flex gap-1.5">

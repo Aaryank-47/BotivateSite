@@ -37,6 +37,7 @@ import {
   fetchDepartments,
 } from "../../../services/schemaApi";
 import supabase from "../../../supabaseClient";
+import { pageAllOrThrow } from "../../../utils/pageAll";
 import DataTable from "../shared/DataTable";
 import Select from "../shared/Select";
 import { friendlyError } from "../../../utils/friendlyError";
@@ -582,16 +583,12 @@ function MemberTasksModal({
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e) => {
-      if (e.key === "Escape") onClose();
-    };
+    // Esc is handled app-wide by utils/keyboardManager (it presses the data-modal-close button).
     document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = "";
-      window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   // From company = only true company tickets (posted_by is the company user).
   // In this schema company_id references the company user row, so
@@ -2072,6 +2069,8 @@ function MemberTasksModal({
             <button
               type="button"
               onClick={onClose}
+              data-modal-close
+              aria-label="Close"
               className="p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-white/80 transition shrink-0"
             >
               <X className="w-5 h-5" />
@@ -3674,18 +3673,13 @@ export default function TeamOverview({ userFilterData, userRole }) {
         const idList = ids.join(",");
         const taskSel =
           "id, status, assigned_member_1, assigned_member_2, given_date, assigned_at, completed_at, expected_date_to_close, time_required";
-        const taskRows = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error: tErr } = await supabase
+        const taskRows = await pageAllOrThrow(() =>
+          supabase
             .from("user_tasks")
             .select(taskSel)
             .or(`assigned_member_1.in.(${idList}),assigned_member_2.in.(${idList})`)
             .order("id", { ascending: true })
-            .range(from, from + 999);
-          if (tErr) throw tErr;
-          taskRows.push(...(data || []));
-          if (!data || data.length < 1000) break;
-        }
+        );
 
         const now = Date.now();
 

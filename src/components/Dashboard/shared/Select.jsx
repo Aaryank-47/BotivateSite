@@ -122,7 +122,10 @@ export default function Select({
       return;
     }
     if (!open) return;
-    if (e.key === "Escape") setOpen(false);
+    if (e.key === "Escape") {
+      e.preventDefault(); // close only the list, not the pop-up around it
+      setOpen(false);
+    }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!shown.length) return;

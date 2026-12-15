@@ -44,6 +44,7 @@ import {
   Rocket,
   User,
   CalendarOff,
+  Gauge,
 } from "lucide-react";
 import {
   fetchAllUsersForAdmin,
@@ -200,6 +201,13 @@ const PAGE_META = {
     ring: "ring-orange-200",
     iconBg: "bg-orange-100 text-orange-600",
   },
+  "mis-dashboard": {
+    icon: Gauge,
+    blurb: "Weekly / monthly MIS scorecard per person",
+    tint: "from-blue-500/15 to-emerald-500/5",
+    ring: "ring-blue-200",
+    iconBg: "bg-blue-100 text-blue-600",
+  },
   "leave-approvals": {
     icon: CalendarOff,
     blurb: "Approve leave requests & transfer tasks",
@@ -291,6 +299,7 @@ function defaultPermissionForRole(role) {
       "order-list": true,
       "mis-tasks": true,
       "autorocket-tasks": true,
+      "mis-dashboard": true,
       "leave-approvals": true,
     };
   }
@@ -485,16 +494,12 @@ function PermissionGrid({ keys, onToggle, locked, role }) {
 function Modal({ open, onClose, children }) {
   useEffect(() => {
     if (!open) return;
-    const onKey = (e) => {
-      if (e.key === "Escape") onClose();
-    };
+    // Esc is handled app-wide by utils/keyboardManager (it presses the modal's close button).
     document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = "";
-      window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -1086,6 +1091,8 @@ export default function UserAccess({ userRole = "superadmin" }) {
           <button
             type="button"
             onClick={closeModal}
+            data-modal-close
+            aria-label="Close"
             className="p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition"
           >
             <X className="w-5 h-5" />

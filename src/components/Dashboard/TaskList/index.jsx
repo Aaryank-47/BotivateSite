@@ -18,6 +18,7 @@ import TaskUpdateModal from "./TaskUpdateModal";
 import BulkCompleteModal from "./BulkCompleteModal";
 import Select from "../shared/Select";
 import { friendlyError } from "../../../utils/friendlyError";
+import { getTopOverlay } from "../../../utils/keyboardManager";
 
 export default function TaskList({
     type = "all",
@@ -604,6 +605,52 @@ export default function TaskList({
             allEligibleSelected ? new Set() : new Set(eligibleTasks.map((t) => t.id))
         );
     };
+
+    // Keyboard bulk flow (pending view): Ctrl/⌘+A selects every bulk-completable task on the page
+    // (System types — New System / System Actual / System Dummy — are never selectable, they are
+    // updated one by one); Enter with a selection opens the Update pop-up, which is filled by hand;
+    // Esc clears the selection.
+    // Listens on document so it runs before the app-wide table shortcuts on window.
+    const bulkKeysRef = useRef({});
+    bulkKeysRef.current = { eligibleTasks, selectedCount, bulkCompleting, showBulkModal };
+    useEffect(() => {
+        if (type !== "pending" || isCompanyUser) return;
+        const isTyping = (el) => {
+            const tag = el?.tagName?.toLowerCase();
+            if (el?.isContentEditable || tag === "textarea" || tag === "select") return true;
+            if (tag !== "input") return false;
+            return !["checkbox", "radio", "button", "submit", "reset"].includes((el.type || "").toLowerCase());
+        };
+        const onKeyDown = (e) => {
+            if (e.defaultPrevented || e.isComposing || e.altKey) return;
+            const { eligibleTasks: el, selectedCount: n, bulkCompleting: busy, showBulkModal: open } = bulkKeysRef.current;
+            if (open || busy || isTyping(e.target) || getTopOverlay()) return;
+            const mod = e.ctrlKey || e.metaKey;
+            // Esc clears the whole selection
+            if (e.key === "Escape" && n > 0) {
+                setBulkError("");
+                setSelectedIds(new Set());
+                return;
+            }
+            if (mod && (e.key === "a" || e.key === "A")) {
+                if (el.length === 0) return;
+                e.preventDefault();
+                setBulkError("");
+                setSelectedIds(new Set(el.map((t) => t.id)));
+                return;
+            }
+            if (e.key === "Enter" && !mod && !e.shiftKey && !e.repeat && n > 0) {
+                const tag = e.target?.tagName?.toLowerCase();
+                // a focused button/link/checkbox keeps its own Enter
+                if (tag === "button" || tag === "a" || tag === "input" || e.target?.closest?.('[role="button"]')) return;
+                e.preventDefault();
+                setBulkError("");
+                setShowBulkModal(true);
+            }
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => document.removeEventListener("keydown", onKeyDown);
+    }, [type, isCompanyUser]);
 
     const handleBulkComplete = async ({ remarks = "" } = {}) => {
         const tasks = eligibleTasks.filter((t) => selectedIds.has(t.id));

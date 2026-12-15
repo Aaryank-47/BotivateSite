@@ -63,7 +63,10 @@ export default function TaskHandoverModal({ user, onClose, onUserDeactivated }) 
       }
     };
     const onKey = (e) => {
-      if (e.key === "Escape") setTargetOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault(); // close only this dropdown, not the pop-up around it
+        setTargetOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -480,7 +483,7 @@ export default function TaskHandoverModal({ user, onClose, onUserDeactivated }) 
               </button>
 
               {targetOpen && (
-                <div className="absolute bottom-full mb-1.5 right-0 w-72 bg-white border border-gray-200 rounded-xl shadow-xl z-30 overflow-hidden">
+                <div data-kbd-menu className="absolute bottom-full mb-1.5 right-0 w-72 bg-white border border-gray-200 rounded-xl shadow-xl z-30 overflow-hidden">
                   <div className="p-2 border-b border-gray-100 bg-gray-50">
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -506,6 +509,7 @@ export default function TaskHandoverModal({ user, onClose, onUserDeactivated }) 
                           <button
                             key={t.id}
                             type="button"
+                            data-kbd-option
                             onClick={() => {
                               setToUser(String(t.id));
                               setTargetOpen(false);

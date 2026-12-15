@@ -13,7 +13,7 @@ const LoadingSpinner = ({ message = 'Loading data...', fullPage = false, minHeig
     : `flex justify-center flex-col items-center min-h-[${minHeight}] w-full py-12`;
 
   return (
-    <div className={containerClasses}>
+    <div className={containerClasses} data-kbd-ignore={fullPage || undefined}>
       <div className="relative">
         {/* Outer dashed spinner */}
         <div className="w-12 h-12 border-4 border-indigo-600 border-dashed rounded-full animate-spin"></div>

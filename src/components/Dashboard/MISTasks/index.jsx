@@ -966,7 +966,7 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
               <button
                 type="button"
                 disabled={page === 0 || loading}
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                data-kbd-prev-page onClick={() => setPage((p) => Math.max(0, p - 1))}
                 className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
                 Prev
@@ -977,7 +977,7 @@ export default function MISTasksPage({ user, userRole, userFilterData, setActive
               <button
                 type="button"
                 disabled={(page + 1) * pageSize >= totalCount || loading}
-                onClick={() => setPage((p) => p + 1)}
+                data-kbd-next-page onClick={() => setPage((p) => p + 1)}
                 className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
                 Next

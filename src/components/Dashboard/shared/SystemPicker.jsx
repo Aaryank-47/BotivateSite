@@ -52,6 +52,8 @@ export default function SystemPicker({ value, onChange, accent = "indigo", label
       </label>
       <button
         type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         className={`flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-left text-sm outline-none transition hover:border-slate-300 focus:ring-2 ${ring}`}
       >
@@ -68,6 +70,7 @@ export default function SystemPicker({ value, onChange, accent = "indigo", label
             <span
               role="button"
               tabIndex={0}
+              aria-label="Clear system"
               onClick={(e) => {
                 e.stopPropagation();
                 onChange(null);
@@ -83,7 +86,7 @@ export default function SystemPicker({ value, onChange, accent = "indigo", label
       {hint && <p className="mt-1 text-[11px] text-slate-400">{hint}</p>}
 
       {open && (
-        <div className="absolute z-30 mt-1 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+        <div data-kbd-menu className="absolute z-30 mt-1 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
           <div className="relative border-b border-slate-100 p-2">
             <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -104,6 +107,7 @@ export default function SystemPicker({ value, onChange, accent = "indigo", label
                   <li key={s.id}>
                     <button
                       type="button"
+                      data-kbd-option
                       onClick={() => {
                         onChange({ id: s.id, name: s.name, party });
                         setOpen(false);

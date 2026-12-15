@@ -42,6 +42,7 @@ export const FormActionButtons = ({
     <div className={`flex gap-3 items-center ${className}`}>
       <button
         type="button"
+        data-modal-close
         onClick={onCancel}
         className="flex-1 px-2 md:px-4 py-2 border border-gray-200 rounded-lg text-gray-500 font-bold hover:bg-gray-50 transition-all active:scale-95 text-xs uppercase tracking-widest flex items-center justify-center gap-2"
       >
@@ -57,6 +58,7 @@ export const FormActionButtons = ({
 
       <button
         type={onSubmit ? "button" : "submit"}
+        data-modal-submit
         form={formId}
         onClick={onSubmit}
         disabled={loading}

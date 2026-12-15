@@ -3,13 +3,14 @@ import { X } from "lucide-react";
 /** Minimal centered modal used by the task / testing pop-up forms. */
 export default function Modal({ title, onClose, children, footer }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+    <div data-modal className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
       <div className="flex flex-col w-full max-w-3xl max-h-[92vh] bg-white rounded-2xl shadow-2xl">
         <div className="flex items-center justify-between px-5 py-3 border-b border-gray-200">
           <h2 className="text-lg font-semibold text-gray-900">{title}</h2>
           <button
             type="button"
             onClick={onClose}
+            data-modal-close
             className="p-1 text-gray-400 rounded-lg hover:bg-gray-100 hover:text-gray-600"
             aria-label="Close"
           >

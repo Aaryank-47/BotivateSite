@@ -11,7 +11,7 @@ const ModalView = ({
   if (!isOpen) return null;
 
   return (
-    <div className={`fixed inset-0 lg:left-80 bg-black/60 backdrop-blur-[1px] flex items-center justify-center ${zIndex} p-3 animate-in fade-in duration-200 overflow-hidden`}>
+    <div data-modal className={`fixed inset-0 lg:left-80 bg-black/60 backdrop-blur-[1px] flex items-center justify-center ${zIndex} p-3 animate-in fade-in duration-200 overflow-hidden`}>
       <div
         className={`bg-white rounded-xl shadow-2xl w-full ${maxWidth} h-[450px] max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200 border border-gray-200`}
         onClick={(e) => e.stopPropagation()}
@@ -34,6 +34,7 @@ const ModalView = ({
         {/* Footer Action */}
         <div className="px-4 py-3 border-t border-gray-100 flex-shrink-0">
           <button
+            data-modal-close
             onClick={onClose}
             className="w-full py-2 border border-gray-200 rounded-lg text-xs text-gray-500 hover:bg-gray-50 transition font-black uppercase tracking-widest"
           >

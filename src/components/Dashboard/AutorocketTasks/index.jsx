@@ -630,12 +630,7 @@ export default function AutorocketTasks() {
 }
 
 function TaskDetail({ task: t, onClose }) {
-  useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
+  // Esc is handled app-wide by utils/keyboardManager (it presses the data-modal-close button).
   const rows = [
     ["Task No", t.task_no || `#${t.id}`],
     ["Kind", t.is_subtask ? t.relation_type || "Sub-task" : "Main task"],
@@ -673,7 +668,7 @@ function TaskDetail({ task: t, onClose }) {
             </div>
             <p className="text-sm text-gray-500 mt-0.5">{t.systems?.name || "Autorocket"}</p>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-600">
+          <button onClick={onClose} data-modal-close aria-label="Close" className="p-1.5 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-600">
             <X className="w-5 h-5" />
           </button>
         </div>

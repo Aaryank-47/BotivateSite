@@ -44,7 +44,7 @@ const ModalAlert = ({
   }[type] || {};
 
   return (
-    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-[1000] p-4 animate-in fade-in duration-300">
+    <div data-modal className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-[1000] p-4 animate-in fade-in duration-300">
       <div 
         className={`bg-white rounded-[2rem] p-8 w-full max-w-sm shadow-2xl ${config.shadow} animate-in zoom-in-95 duration-300 flex flex-col items-center text-center relative overflow-hidden`}
       >
@@ -64,6 +64,7 @@ const ModalAlert = ({
           {type === 'confirm' ? (
             <>
               <button
+                data-modal-submit
                 onClick={() => {
                   onConfirm();
                   onClose();
@@ -73,6 +74,7 @@ const ModalAlert = ({
                 Confirm
               </button>
               <button
+                data-modal-close
                 onClick={onClose}
                 className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold py-4 rounded-2xl transition-all active:scale-95"
               >
@@ -81,6 +83,7 @@ const ModalAlert = ({
             </>
           ) : (
             <button
+              data-modal-submit
               onClick={onClose}
               className={`w-full text-white font-bold py-4 rounded-2xl transition-all active:scale-95 shadow-lg ${config.btnColor} ${config.shadow.replace('200', '300')}`}
             >
