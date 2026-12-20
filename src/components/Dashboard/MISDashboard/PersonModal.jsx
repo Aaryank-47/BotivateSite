@@ -106,6 +106,7 @@ export default function PersonModal({ row, items, from, to, onClose }) {
           <Stat label="% On time" value={pctText(row.pctOnTime)} />
           <Stat label="Pending" value={row.pending} tone="text-orange-600" />
           <Stat label="All pending" value={row.allPending} tone="text-rose-600" />
+          <Stat label="Upcoming" value={row.upcoming} tone="text-orange-600" />
           <Stat label="Revised" value={row.revised} tone="text-violet-700" />
           <Stat label="Issues raised" value={row.issuesRaised} tone="text-rose-600" />
           <Stat label="Rework %" value={pctText(row.reworkPct)} />

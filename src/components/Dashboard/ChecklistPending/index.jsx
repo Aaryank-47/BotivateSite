@@ -1640,8 +1640,8 @@ const MIS_PENDING_HEADERS = [
   "Due Status",
 ];
 
+// Completed occurrences are read-only: no Action column.
 const MIS_COMPLETED_HEADERS = [
-  "Action",
   "Company / Order",
   "Task Name",
   "Description",
@@ -1696,6 +1696,7 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
     null;
 
   const role = (userRole || user?.role || session.role || "employee").toLowerCase();
+  const seesEveryone = role === "admin" || role === "superadmin" || role === "hod";
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1791,6 +1792,17 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
     const companies = Array.isArray(r.managed_companies) ? r.managed_companies : [];
     const cycle = r._cycle || getMisTaskCycleInfo(r);
     const tl = cycle.timeliness;
+    // General MIS tasks have one row per person: say whose row it is to admins,
+    // and to anyone covering it for someone else (leave / handover).
+    const ownerName = r.owner_user?.name || r.owner_user?.username || null;
+    const doerName = r.assigned_user?.name || r.assigned_user?.username || null;
+    const personLine = seesEveryone
+      ? ownerName && doerName && ownerName !== doerName
+        ? `${ownerName} → ${doerName}`
+        : ownerName || doerName
+      : r._occ_reassigned && ownerName
+      ? `For ${ownerName}`
+      : null;
     const datePillCls =
       !cycle.isCompleted && tl.code === "overdue"
         ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
@@ -1800,15 +1812,17 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
 
     return (
       <tr key={r.id} className="hover:bg-slate-50/60 transition">
-        <td className="px-4 py-3 text-center align-middle">
-          <button
-            type="button"
-            onClick={() => setUpdateItem(r)}
-            className="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-          >
-            Update
-          </button>
-        </td>
+        {!cycle.isCompleted && (
+          <td className="px-4 py-3 text-center align-middle">
+            <button
+              type="button"
+              onClick={() => setUpdateItem(r)}
+              className="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            >
+              Update
+            </button>
+          </td>
+        )}
         <td className="px-4 py-3 text-center align-middle">
           {orderSerial ? (
             <>
@@ -1838,6 +1852,9 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
             );
           })() : (
             <span className="text-xs text-slate-400">General MIS</span>
+          )}
+          {personLine && (
+            <div className="mt-1 text-[11px] font-semibold text-indigo-600">{personLine}</div>
           )}
         </td>
         <td className="px-4 py-3 text-center align-middle font-medium text-slate-800">
@@ -1900,13 +1917,15 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
               </p>
             ) : null}
           </div>
-          <button
-            type="button"
-            onClick={() => setUpdateItem(r)}
-            className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
-          >
-            Update
-          </button>
+          {!cycle.isCompleted && (
+            <button
+              type="button"
+              onClick={() => setUpdateItem(r)}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+            >
+              Update
+            </button>
+          )}
         </div>
         <div className="flex flex-col gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-100">
           <div className="flex items-center justify-between gap-2">

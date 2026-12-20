@@ -512,6 +512,32 @@ export default function ProfilePage({
           /* skip */
         }
 
+        /* 1a. Task Table: tasks nobody has been assigned to yet are the admin's pending work */
+        if (seesAll) try {
+          const countTasks = (assigned) => {
+            let q = supabase
+              .from("user_tasks")
+              .select("id", { count: "exact", head: true })
+              .neq("status", "Cancelled");
+            q = assigned ? q.not("assigned_member_1", "is", null) : q.is("assigned_member_1", null);
+            return q;
+          };
+          const [un, as] = await Promise.all([countTasks(false), countTasks(true)]);
+          if (un.error) throw un.error;
+          if (as.error) throw as.error;
+          const unassigned = un.count || 0;
+          const assigned = as.count || 0;
+          next.push({
+            key: "tasks-table:Unassigned", module: "party", title: "Task Table (Unassigned)",
+            name: "Task Table (Unassigned)",
+            subtitle: "Tasks waiting to be assigned to a member",
+            onOpen: setActiveTab ? () => setActiveTab("tasks-table") : null,
+            total: unassigned + assigned, pending: unassigned, done: assigned, today: 0, overdue: 0,
+          });
+        } catch {
+          /* skip */
+        }
+
         /* 1b. Weekly Calls assigned to this member (all occurrences till date) */
         if (has("checklist-pending")) try {
           const wkAll = await fetchWeeklyCalls({ includeInactiveCompleted: true });

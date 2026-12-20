@@ -1969,7 +1969,7 @@ const runOrderMISTasksSync = async () => {
   try {
     // 1. Resolve each order's Account Manager from its company row (users.account_manager_id)
     const [{ data: allOrders }, { companyByParty }] = await Promise.all([
-      supabase.from("orders").select("*"),
+      pageAllRows(() => supabase.from("orders").select("*").order("id", { ascending: true })),
       fetchCompanyManagerLookup(),
     ]);
 
@@ -2137,7 +2137,7 @@ export const fetchMISTasks = async ({
 
   try {
     const [{ data: ordRows }, { usersData, userById, companyByParty }] = await Promise.all([
-      supabase.from("orders").select("*"),
+      pageAllRows(() => supabase.from("orders").select("*").order("id", { ascending: true })),
       fetchCompanyManagerLookup(),
     ]);
     allOrders = ordRows || [];
@@ -2396,7 +2396,7 @@ export const fetchMISOccurrences = async ({
 
   try {
     const [{ data: ordRows }, { usersData, userById, companyByParty }] = await Promise.all([
-      supabase.from("orders").select("*"),
+      pageAllRows(() => supabase.from("orders").select("*").order("id", { ascending: true })),
       fetchCompanyManagerLookup(),
     ]);
     lookupUsersById = userById;
@@ -2427,7 +2427,6 @@ export const fetchMISOccurrences = async ({
     /* ignore lookup failure */
   }
 
-  const isAccountManager = managedCompanies.length > 0 || userOrderIds.length > 0;
   const selectedMgrId =
     isAdmin && selectedAssignedUserId && selectedAssignedUserId !== "all"
       ? Number(selectedAssignedUserId)
@@ -2456,9 +2455,10 @@ export const fetchMISOccurrences = async ({
       if (isAdmin && selectedMgrId != null) {
         q = q.eq("assigned_user_id", selectedMgrId);
       } else if (!isAdmin && resolvedUserId) {
+        // General MIS tasks have one row per person (owner_user_id), so a person
+        // only ever sees rows assigned to them, plus their orders' rows.
         const parts = [`assigned_user_id.eq.${resolvedUserId}`];
         if (userOrderIds.length > 0) parts.push(`order_id.in.(${userOrderIds.join(",")})`);
-        if (isAccountManager) parts.push(`and(order_id.is.null,assigned_user_id.is.null)`);
         q = parts.length === 1 ? q.eq("assigned_user_id", resolvedUserId) : q.or(parts.join(","));
       }
       return q;
@@ -2536,10 +2536,17 @@ export const fetchMISOccurrences = async ({
             order = userOrdersMap.values().next().value || null;
           }
           const isTemplate = !effOrderId && !effUserId;
-          const managed_companies =
-            !isAdmin && resolvedUserId && managedCompanies.length > 0
-              ? managedCompanies.map((c) => c.company_name || c.name).filter(Boolean)
-              : [];
+          // owner = the MIS person whose companies this row is for; it stays put
+          // when leave / handover moves assigned_user_id to someone else.
+          const ownerId = o.owner_user_id ?? null;
+          const ownerCompanies = ownerId
+            ? companiesByManager.get(Number(ownerId)) || []
+            : !isAdmin && resolvedUserId
+            ? managedCompanies
+            : [];
+          const managed_companies = effOrderId
+            ? []
+            : ownerCompanies.map((c) => c.company_name || c.name).filter(Boolean);
           const dueStr = o.due_date ? String(o.due_date).slice(0, 10) : null;
           const baseRow = {
             ...tpl,
@@ -2548,10 +2555,12 @@ export const fetchMISOccurrences = async ({
             mis_task_id: o.mis_task_id,
             order_id: effOrderId,
             assigned_user_id: effUserId,
-            // set when this one date was handed to someone other than the template's assignee
+            owner_user_id: ownerId,
+            owner_user: ownerId ? lookupUsersById.get(Number(ownerId)) || null : null,
+            // set when this one date was handed to someone other than its owner / the template's assignee
             _occ_reassigned:
               o.assigned_user_id != null &&
-              String(o.assigned_user_id) !== String(tpl.assigned_user_id ?? ""),
+              String(o.assigned_user_id) !== String(ownerId ?? tpl.assigned_user_id ?? ""),
             order,
             assigned_user,
             managed_companies,
@@ -2579,9 +2588,7 @@ export const fetchMISOccurrences = async ({
           if (t._occ_reassigned) return matchesUser;
           const matchesOrder =
             t.order_id && userOrderIds.map(Number).includes(Number(t.order_id));
-          const matchesManagerTemplate =
-            isAccountManager && !t.order_id && !t.assigned_user_id;
-          return matchesUser || matchesOrder || matchesManagerTemplate;
+          return matchesUser || matchesOrder;
         });
       }
 
@@ -2653,7 +2660,7 @@ export const createMISTasksBatch = async ({
 
   // Automatic fan-out: When creating MIS tasks in general, distribute to ALL orders whose company has an assigned Account Manager!
   const [{ data: allOrders }, { companyByParty }] = await Promise.all([
-    supabase.from("orders").select("*"),
+    pageAllRows(() => supabase.from("orders").select("*").order("id", { ascending: true })),
     fetchCompanyManagerLookup(),
   ]);
 
@@ -2740,6 +2747,19 @@ export const updateMISTaskStatus = async (
   if (!occErr && occData) {
     return occData;
   }
+  // The id is an occurrence id. Only when the occurrences table itself is missing
+  // (legacy/local mode) is it a mis_tasks id; otherwise updating mis_tasks with it
+  // would change an unrelated template.
+  const occMsg = occErr?.message || "";
+  const occTableMissing =
+    !!occErr &&
+    (occErr.code === "42P01" ||
+      occErr.code === "PGRST205" ||
+      (/mis_task_occurrences/i.test(occMsg) && /does not exist|schema cache/i.test(occMsg)));
+  if (occErr && !occTableMissing) throw occErr;
+  if (!occErr && !occData) {
+    throw new Error("This MIS task could not be found. Refresh and try again.");
+  }
 
   // Fallback for legacy/local mode
   const patch = {
@@ -2801,6 +2821,7 @@ export const updateMISTask = async (taskId, updates = {}) => {
         .from("mis_task_occurrences")
         .update({ assigned_user_id: patch.assigned_user_id })
         .eq("mis_task_id", taskId)
+        .is("owner_user_id", null) // per-person rows of a general task keep their own assignee
         .neq("status", "Completed");
     } catch {
       /* ignore if table not present */
@@ -3706,6 +3727,20 @@ export const fetchPipelineStats = async ({ userId = null, seesAll = false, pages
 
 /** Deliveries approved (Approval For Delivery = Done) that await / had informing the customer. */
 export const fetchInformRows = async () => informDeliveries(await fetchTaskTesting());
+
+/**
+ * Rows of the three order-pipeline stages from ONE testing read (used by the MIS Dashboard):
+ * assign = every testing row (tester_id empty = Assign Tester pending), approval = deliveries whose
+ * testing is Done, inform = deliveries with an approved part.
+ */
+export const fetchStageRows = async () => {
+  const rows = await fetchTaskTesting();
+  return {
+    assign: rows,
+    approval: groupDeliveries(rows).filter(testingDone).map(currentRound),
+    inform: informDeliveries(rows),
+  };
+};
 
 /**
  * Inform to Customer. Done -> history. Pending -> stays pending.

@@ -18,6 +18,8 @@ import { LoadingIndicator, ErrorMessage } from "./shared/StatusIndicators";
 import ExpandableText from "./shared/ExpandableText";
 import {
   fetchEmplTasks,
+  fetchTasksWithSubtasks,
+  USER_TASKS_SELECT,
   updateEmplTask,
   fetchAssignableMembersWithLoad,
   EMPL_TASK_STATUS_OPTIONS,
@@ -86,7 +88,17 @@ export default function EmployeeTasksTable({
         fetchEmplTasks(filters),
         isAdmin ? fetchAssignableMembersWithLoad() : Promise.resolve([]),
       ]);
-      setTasks(taskRows);
+      // Only the newest `fetchLimit` rows are loaded, and sub-tasks share the id sequence, so older
+      // tasks still waiting for an assignee fell outside it and Pending showed 0. Always include them.
+      let allRows = taskRows;
+      if (isAdmin && !filters.companyId && !filters.assignedMemberId) {
+        const unassigned = await fetchTasksWithSubtasks(USER_TASKS_SELECT, (q) =>
+          q.is("assigned_member_1", null).neq("status", "Cancelled")
+        ).catch(() => []);
+        const have = new Set(taskRows.map((t) => t.id));
+        allRows = [...taskRows, ...unassigned.filter((t) => !have.has(t.id))].sort((a, b) => b.id - a.id);
+      }
+      setTasks(allRows);
       // Already sorted: free (0 active) first, then by active count asc
       setMembers(memberRows);
       setSelectedIds(new Set());

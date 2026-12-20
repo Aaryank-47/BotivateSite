@@ -12,6 +12,9 @@
  *   testing   task_testing        owner = tester_id
  *   delegation delegated_tasks    owner = assigned_to
  *   checklist checklist_occurrences owner = assigned_to
+ *   weeklycall weekly_call_occurrences owner = calling_person_id (else the template's caller)
+ *   mistask   mis_task_occurrences  owner = assigned_user_id (else the template's assignee)
+ *   stage     Task Table assigning / Assign Tester / Approval For Delivery (Chetan), Inform To Customer (Khushi)
  *
  * Dates — the deadline is NEVER changed by the MIS; it is read exactly as the Task Table shows it:
  *   plannedAt  the deadline = expected_date_to_close, else time_required, else given_date
@@ -158,6 +161,12 @@ export const CATEGORY_ORDER = [
   "Testing",
   "Delegation",
   "Checklist",
+  "Weekly Call",
+  "MIS Task",
+  "Task Assigning",
+  "Assign Tester",
+  "Approval For Delivery",
+  "Inform To Customer",
 ];
 
 export const normalizeWorkType = (raw) => {
@@ -180,7 +189,7 @@ const norm = (v) => String(v ?? "").trim().toLowerCase();
 /**
  * @typedef {Object} MisWorkItem
  * @property {string} key        unique id, e.g. "main:123"
- * @property {string} source     main | issue | testing | delegation | checklist
+ * @property {string} source     main | issue | testing | delegation | checklist | weeklycall | mistask
  * @property {string} category   one of CATEGORY_ORDER
  * @property {number} ownerId
  * @property {string} ref        TASK-00047 / TASK-00047-1-F / DLG-00012 …
@@ -416,6 +425,112 @@ export const fromChecklist = (row, now = new Date()) => {
   );
 };
 
+/** Shared builder for date-based recurring work (weekly call / MIS task occurrences). */
+const fromOccurrence = (source, category, refPrefix, refId) => (row, now = new Date()) => {
+  const ownerId = Number(row.assigned_to) || null;
+  if (!ownerId) return null;
+  if (norm(row.status) === "cancelled") return null;
+  const plannedAt = toDate(row.due_date, { endOfDay: true });
+  if (!plannedAt) return null;
+  const done = norm(row.status) === "completed";
+  return finish(
+    {
+      key: `${source}:${row.id}`,
+      source,
+      category,
+      ownerId,
+      ref: row.order_ref || `${refPrefix}-${row[refId] || row.id}`,
+      label: shortText(row.task_name),
+      assignedAt: toDate(row.due_date),
+      company: row.party || "",
+      system: "",
+      plannedAt,
+      dueAt: plannedAt,
+      doneAt: done ? toDate(row.completed_at) || toDate(row.updated_at) : null,
+      raisedAt: plannedAt,
+      pending: !done,
+      revisions: 0,
+      status: row.status || "Pending",
+    },
+    now
+  );
+};
+
+/** weekly_call_occurrences row (as returned by fetchMisSources) → item. */
+export const fromWeeklyCall = fromOccurrence("weeklycall", "Weekly Call", "WC", "weekly_call_id");
+
+/** mis_task_occurrences row (as returned by fetchMisSources) → item. */
+export const fromMisTask = fromOccurrence("mistask", "MIS Task", "MIS", "mis_task_id");
+
+/**
+ * Order-pipeline stage → item. The work belongs to the stage owner (Chetan / Khushi): it is
+ * pending for them until the stage is done, and counted as done on their name afterwards.
+ *   task      user_tasks      done = handed to a member (assigned_member_1 set)
+ *   assign    task_testing    done = a tester is assigned
+ *   approval  delivery        done = approval result saved (Done / Not Done)
+ *   inform    delivery        done = inform result saved (Done / Not Done)
+ */
+export const fromStage = ({ stage, ownerId, row }, now = new Date()) => {
+  if (!ownerId) return null;
+  let category, ref, label, pending, plannedAt, doneAt, assignedAt;
+  const eod = (v) => toDate(v, { endOfDay: true });
+  if (stage === "task") {
+    if (norm(row.status) === "cancelled") return null;
+    category = "Task Assigning";
+    ref = row.task_no || `TASK-${row.id}`;
+    label = shortText(row.description_of_work);
+    pending = !row.assigned_member_1;
+    plannedAt = eod(row.given_date) || toDate(row.created_at);
+    assignedAt = plannedAt;
+    doneAt = toDate(row.assigned_at) || toDate(row.updated_at);
+  } else if (stage === "assign") {
+    category = "Assign Tester";
+    ref = row.testing_no || `TASK-${row.task_id}`;
+    label = shortText(`${row.tester_type || ""} test · ${row.type_of_product || ""}`.trim());
+    pending = !row.tester_id;
+    plannedAt = toDate(row.created_at);
+    assignedAt = plannedAt;
+    doneAt = toDate(row.assigned_at) || toDate(row.updated_at);
+  } else if (stage === "approval") {
+    category = "Approval For Delivery";
+    ref = row.testing_no || `TASK-${row.task_id}`;
+    label = shortText(`Approval · ${row.type_of_product || ""}`.trim());
+    pending = (row.approval_status || "Pending") === "Pending";
+    plannedAt = toDate(row.tested_at) || toDate(row.updated_at) || toDate(row.created_at);
+    assignedAt = plannedAt;
+    doneAt = toDate(row.approval_checked_at) || toDate(row.updated_at);
+  } else if (stage === "inform") {
+    category = "Inform To Customer";
+    ref = row.testing_no || `TASK-${row.task_id}`;
+    label = shortText(`Inform customer · ${row.type_of_product || ""}`.trim());
+    pending = (row.inform_status || "Pending") === "Pending";
+    plannedAt = toDate(row.approval_checked_at) || toDate(row.updated_at) || toDate(row.created_at);
+    assignedAt = plannedAt;
+    doneAt = toDate(row.inform_checked_at) || toDate(row.updated_at);
+  } else return null;
+  if (!plannedAt) return null;
+  return finish(
+    {
+      key: `stage:${stage}:${row.id}`,
+      source: "stage",
+      category,
+      ownerId,
+      ref,
+      label,
+      company: companyOf(row),
+      system: row.system?.name || "",
+      assignedAt,
+      plannedAt,
+      doneAt: pending ? null : doneAt,
+      raisedAt: plannedAt,
+      pending,
+      revisions: 0,
+      status: pending ? "Pending" : "Done",
+    },
+    now
+  );
+};
+
 /** Builds every item from the raw sources. */
 export const buildWorkItems = (sources, now = new Date()) => {
   const out = [];
@@ -430,6 +545,9 @@ export const buildWorkItems = (sources, now = new Date()) => {
   push(fromTesting, sources.testing);
   push(fromDelegation, sources.delegations);
   push(fromChecklist, sources.checklist);
+  push(fromWeeklyCall, sources.weeklyCalls);
+  push(fromMisTask, sources.misTasks);
+  push(fromStage, sources.stages);
   return out;
 };
 
@@ -441,16 +559,19 @@ const emptyCounts = () => ({
   late: 0,
   pending: 0,
   allPending: 0,
+  upcoming: 0,
   revised: 0,
   issuesRaised: 0,
 });
 
 /**
  * Counts one person's items for [from, to] (inclusive local days).
- *   target      items whose planned date is inside the range
+ *   target      items whose planned date is inside the range; an OPEN item planned after today
+ *               is not due yet, so it is left out (a finished one stays, even if done early)
  *   done/late   of the target, finished / finished after the planned day
  *   pending     of the target, still open
  *   allPending  every open item planned before now, range ignored (backlog)
+ *   upcoming    open items due today (inside the range): the not-yet-overdue part of pending
  *   revised     of the target, items whose due date was moved later
  *   issuesRaised issue / rework tasks created inside the range for this person
  */
@@ -459,14 +580,19 @@ export const countItems = (items, from, to, now = new Date()) => {
   const end = toDate(to, { endOfDay: true });
   const c = emptyCounts();
   const byCategory = {};
+  const todayEnd = endOfDay(now);
   for (const it of items) {
     if (it.pending && it.plannedAt < now) c.allPending += 1;
+    const isUpcoming = it.pending && it.plannedAt >= now && it.plannedAt <= todayEnd && it.plannedAt >= start && it.plannedAt <= end;
+    if (isUpcoming) c.upcoming += 1;
     if (it.source === "issue" && it.raisedAt && it.raisedAt >= start && it.raisedAt <= end) c.issuesRaised += 1;
 
     const cat = (byCategory[it.category] ||= emptyCounts());
     if (it.pending && it.plannedAt < now) cat.allPending += 1;
+    if (isUpcoming) cat.upcoming += 1;
 
     if (it.plannedAt < start || it.plannedAt > end) continue;
+    if (it.pending && it.plannedAt > todayEnd) continue;
     c.target += 1;
     cat.target += 1;
     if (it.revisions > 0) {
@@ -555,6 +681,7 @@ export const totalsOf = (rows) => {
       acc.late += r.late;
       acc.pending += r.pending;
       acc.allPending += r.allPending;
+      acc.upcoming += r.upcoming;
       acc.revised += r.revised;
       acc.issuesRaised += r.issuesRaised;
       return acc;

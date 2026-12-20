@@ -1,6 +1,7 @@
 import { useState, useEffect, lazy, Suspense } from "react"
 import { Routes, Route, Navigate, useNavigate, useLocation } from "react-router-dom"
 import { getCookie, setCookie, deleteCookie } from "./utils/jwt"
+import supabase from "./supabaseClient"
 import LoginModal from "./site/components/LoginModal"
 import MarketingLayout from "./site/components/Layout"
 import ScrollToTop from "./site/components/ScrollToTop"
@@ -143,6 +144,43 @@ export default function AppRoutes() {
 
     navigate("/", { replace: true })
   }
+
+  // Force logout when an admin deactivates the signed-in account. Checks on load, every 30s and
+  // when the tab regains focus. Network errors never log anyone out (fail open).
+  useEffect(() => {
+    const uid = user?.userId
+    if (!uid) return
+    let stopped = false
+    const check = async () => {
+      try {
+        const { data, error } = await supabase
+          .from("users")
+          .select("is_active")
+          .eq("id", uid)
+          .maybeSingle()
+        if (stopped || error) return
+        if (data && data.is_active !== true) {
+          stopped = true
+          handleLogout()
+          alert("Your account has been deactivated by an administrator. You have been logged out.")
+        }
+      } catch {
+        /* ignore transient failures */
+      }
+    }
+    check()
+    const timer = setInterval(check, 30_000)
+    const onVisible = () => { if (document.visibilityState === "visible") check() }
+    document.addEventListener("visibilitychange", onVisible)
+    window.addEventListener("focus", check)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+      window.removeEventListener("focus", check)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.userId])
 
   // Browser Back / swipe inside the dashboard steps through dashboard pages (Layout handles the tab
   // change). A guard entry is pushed so Back from the first page stays on the dashboard instead of

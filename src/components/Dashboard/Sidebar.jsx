@@ -511,7 +511,9 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     }
   }, [activeTab])
 
-  // Pending-item badges for the order pipeline stages (refreshed on tab change and every 30 s)
+  // Pending-item badges for pages other than the open one. Loaded once per login (and again
+  // after an action asks for it via requestCountsRefresh) - NOT on every tab change or on a timer,
+  // so navigating only calls the open page's own APIs.
   useEffect(() => {
     const role = (userInfo?.role || userInfo?.type || "").toLowerCase()
     if (!role || role === "company") return
@@ -538,15 +540,6 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       }
     }
     load()
-    // Badges re-read every 30 s while the browser tab is visible (was every 8 s, always), and at
-    // once when the user comes back to the tab. Reads are shared with the open page (fastFetch).
-    const t = setInterval(() => {
-      if (document.visibilityState === "visible") load()
-    }, 30000)
-    const onVisible = () => {
-      if (document.visibilityState === "visible") load()
-    }
-    document.addEventListener("visibilitychange", onVisible)
     // e.g. a task completed: adjust the badge now, then refetch the real counts
     const seesAll = role === "admin" || role === "superadmin" || !!userFilterData?.isAdmin
     const myId = userFilterData?.userId ?? userFilterData?.id ?? null
@@ -565,11 +558,21 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     })
     return () => {
       alive = false
-      clearInterval(t)
-      document.removeEventListener("visibilitychange", onVisible)
       off()
     }
-  }, [userInfo, userFilterData, activeTab])
+    // primitive deps: a new (but equal) user object must not trigger a reload
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    userInfo?.role,
+    userInfo?.type,
+    userFilterData?.userId,
+    userFilterData?.id,
+    userFilterData?.isAdmin,
+    userFilterData?.name,
+    userFilterData?.username,
+    user?.name,
+    user?.username,
+  ])
 
   // Get user role icon
   const getUserRoleIcon = () => {

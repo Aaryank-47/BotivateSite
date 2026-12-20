@@ -175,10 +175,11 @@ export default function AdminDashboard({
   const needsBulkData = showsOverview && userRole !== "company";
   const bulkLoadedRef = React.useRef(false);
 
+  // The stat cards (3 count queries) are only shown on Overview, so they are fetched only there.
   useEffect(() => {
-    fetchTaskCounts();
+    if (needsBulkData) fetchTaskCounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userRole, companyData, userFilterData]);
+  }, [needsBulkData, userRole, companyData, userFilterData]);
 
   useEffect(() => {
     bulkLoadedRef.current = false;
@@ -277,6 +278,10 @@ export default function AdminDashboard({
     } catch (error) {
       console.error("Error fetching task counts:", error);
     }
+  };
+
+  const refreshStats = () => {
+    if (needsBulkData) fetchTaskCounts();
   };
 
   // Create stats array with actual data
@@ -539,7 +544,7 @@ export default function AdminDashboard({
         return (
           <TasksTable
             tasks={tasks}
-            onRefreshStats={fetchTaskCounts}
+            onRefreshStats={refreshStats}
             userRole={userRole}
             userFilterData={userFilterData}
             companyData={companyData}
@@ -553,7 +558,7 @@ export default function AdminDashboard({
             userFilterData={userFilterData}
             companyData={companyData}
             supabaseData={supabaseData}
-            onRefreshStats={fetchTaskCounts}
+            onRefreshStats={refreshStats}
           />
         );
       case "completed-tasks":
@@ -564,7 +569,7 @@ export default function AdminDashboard({
             userFilterData={userFilterData}
             companyData={companyData}
             supabaseData={supabaseData}
-            onRefreshStats={fetchTaskCounts}
+            onRefreshStats={refreshStats}
           />
         );
       case "company-tasks":
@@ -573,7 +578,7 @@ export default function AdminDashboard({
             userRole={userRole}
             userFilterData={userFilterData}
             companyData={companyData}
-            onRefreshStats={fetchTaskCounts}
+            onRefreshStats={refreshStats}
           />
         );
       case "troubleshoot":

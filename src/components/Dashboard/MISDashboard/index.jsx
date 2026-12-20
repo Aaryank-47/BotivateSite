@@ -51,6 +51,7 @@ import { Avatar, KpiCard, PctCell, SegToggle, pctText } from "./ui";
 import Insights from "./Insights";
 import PersonModal from "./PersonModal";
 import HistoryModal from "./HistoryModal";
+import SheetHistoryModal from "./SheetHistoryModal";
 import CommitmentsView from "./CommitmentsView";
 
 const FULL_ACCESS_ROLES = ["admin", "superadmin"];
@@ -196,6 +197,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
 
   const [personId, setPersonId] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [showSheetHistory, setShowSheetHistory] = useState(false);
 
   const { from, to } = range;
   const periodType = periodTypeOf(from, to);
@@ -301,7 +303,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
         (!selectedUsers.size || selectedUsers.has(r.id)) &&
         (department === "ALL" || r.department === department) &&
         (!q || r.name.toLowerCase().includes(q)) &&
-        (!hideIdle || r.target > 0 || r.allPending > 0)
+        (!hideIdle || r.target > 0 || r.allPending > 0 || r.upcoming > 0)
     );
   }, [allRows, selectedUsers, department, search, hideIdle]);
 
@@ -378,6 +380,13 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
           >
             <BarChart2 className="w-3.5 h-3.5" /> Performance history
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSheetHistory(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50"
+          >
+            <History className="w-3.5 h-3.5" /> Score history
           </button>
           <button
             type="button"
@@ -465,12 +474,13 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
       )}
 
       {/* KPI cards: sums over the rows on screen */}
-      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-9 gap-3">
         <KpiCard value={totals.employees} label="Total employees" icon={Users} tone="blue" />
-        <KpiCard value={totals.target} label="Total target" icon={Target} tone="indigo" title="Work whose deadline (expected date) falls inside the period" />
+        <KpiCard value={totals.target} label="Total target" icon={Target} tone="indigo" title="Work whose deadline (expected date) falls inside the period, up to today. Open work of later days is counted once its day arrives" />
         <KpiCard value={totals.done} label="Completed" icon={CheckCircle2} tone="green" />
         <KpiCard value={totals.pending} label="Pending (period)" icon={Clock} tone="orange" />
         <KpiCard value={totals.allPending} label="All pending (till date)" icon={AlertTriangle} tone="red" title="Every open item planned before now, range ignored" />
+        <KpiCard value={totals.upcoming} label="Due today (upcoming)" icon={Calendar} tone="orange" title="Open items due today (not yet overdue). Future days of this week are not counted until they arrive" />
         <KpiCard value={totals.revised} label="Revised dates" icon={RotateCcw} tone="violet" title="Items of this period whose due date was moved later" />
         <KpiCard value={totals.issuesRaised} label="Issues raised" icon={Bug} tone="slate" title="Rework tasks raised after testing / approval / inform in this period" />
         <KpiCard
@@ -531,7 +541,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
           <table className="w-full text-xs min-w-[1500px]">
             <thead>
               <tr className="bg-slate-50 border-y border-slate-100">
-                <th colSpan={fullAccess ? 11 : 10} className="px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                <th colSpan={fullAccess ? 12 : 11} className="px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-slate-500">
                   This period
                 </th>
                 <th colSpan={3} className="px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-rose-600 bg-amber-50/60 border-l border-slate-100">
@@ -565,6 +575,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
                 </Th>
                 <Th className="text-right">Pending</Th>
                 <Th className="text-right" title="All open work planned before now">All pending</Th>
+                <Th className="text-right" title="Open items due today (not yet overdue). Future days of this week are not counted until they arrive">Upcoming</Th>
                 <Th className="text-right" title="Items of this period whose due date was moved later">Revised</Th>
                 <Th className="text-right" title="Issue / rework tasks raised in this period">Issues</Th>
                 <Th className="text-right bg-amber-50/60 border-l border-slate-100">Planned % not done</Th>
@@ -582,14 +593,14 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan={17} className="py-16 text-center text-slate-400">
+                  <td colSpan={18} className="py-16 text-center text-slate-400">
                     <Loader2 className="w-6 h-6 animate-spin inline-block" />
                   </td>
                 </tr>
               )}
               {!loading && rows.length === 0 && (
                 <tr>
-                  <td colSpan={17} className="py-12 text-center text-slate-400">
+                  <td colSpan={18} className="py-12 text-center text-slate-400">
                     Nobody matches these filters.
                   </td>
                 </tr>
@@ -641,6 +652,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
                         </span>
                       </td>
                       <td className={`px-3 py-2.5 text-right tabular-nums ${r.allPending ? "text-rose-600 font-semibold" : "text-slate-500"}`}>{r.allPending}</td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${r.upcoming ? "text-orange-600 font-semibold" : "text-slate-400"}`}>{r.upcoming}</td>
                       <td className={`px-3 py-2.5 text-right tabular-nums ${r.revised ? "text-violet-700 font-semibold" : "text-slate-400"}`}>{r.revised}</td>
                       <td className={`px-3 py-2.5 text-right tabular-nums ${r.issuesRaised ? "text-rose-600 font-semibold" : "text-slate-400"}`}>{r.issuesRaised}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums bg-amber-50/30 border-l border-slate-100">{lc ? `${lc.planned_not_done}%` : "—"}</td>
@@ -705,7 +717,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
           </li>
           <li>
             <b>Done</b>: New System / System Actual / System Dummy count as done when the developer hands them to testing (In Testing). Other types count when Completed.
-            Testers are credited when they save a test result, delegation and checklist when marked complete.
+            Testers are credited when they save a test result; delegation, checklist, weekly calls and MIS tasks when marked complete.
           </li>
           <li>
             <b>% Done on time</b>: of the finished work, the share finished by its deadline. <b>Pending</b>: still open. <b>All pending</b>: every open item planned
@@ -715,11 +727,12 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
             <b>Revised</b>: items of the period whose expected date was moved later (planned-date improvisation). <b>Issues</b>: rework tasks raised in the period after a failed test,
             approval or inform; each issue is also counted as its own work item with its own planned date.
           </li>
-          <li>Weekly = Monday to Saturday. Work belongs to Assigned Member 1 (tasks / issues), the tester (testing) or the assignee (delegation / checklist).</li>
+          <li>Weekly = Monday to Saturday. Work belongs to Assigned Member 1 (tasks / issues), the tester (testing) or the assignee (delegation / checklist / MIS task) or the calling person (weekly call).</li>
         </ul>
       </details>
 
       {personRow && <PersonModal row={personRow} items={itemsByOwner.get(personRow.id) || []} from={from} to={to} onClose={() => setPersonId(null)} />}
+      {showSheetHistory && <SheetHistoryModal onClose={() => setShowSheetHistory(false)} onlyEmployeeId={fullAccess ? null : myId} />}
       {showHistory && <HistoryModal onClose={() => setShowHistory(false)} canCapture={fullAccess} onCapture={captureFromHistory} />}
     </div>
   );

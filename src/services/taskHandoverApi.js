@@ -19,6 +19,7 @@ export const HANDOVER_SOURCE_LABELS = {
   mis_template: "MIS Task (Recurring)",
   mis_occ: "MIS (Occurrence)",
   order_mis: "Order MIS Owner",
+  company_manager: "Company (Account Manager)",
 };
 
 const dayOf = (v) => (v ? String(v).slice(0, 10) : "");
@@ -315,11 +316,21 @@ export const fetchAllUserTasksForHandover = async ({ userId, userNames = [] }) =
         });
       });
 
-      const { data: occs, error: occErr } = await supabase
+      // Open MIS rows this person does, or owns (a general MIS task has one row
+      // per person; owner_user_id = whose companies it covers).
+      let { data: occs, error: occErr } = await supabase
         .from("mis_task_occurrences")
-        .select("*")
-        .eq("assigned_user_id", uid)
+        .select("*, mis_task:mis_tasks!mis_task_id(task_name)")
+        .or(`assigned_user_id.eq.${uid},owner_user_id.eq.${uid}`)
         .neq("status", "Completed");
+      if (occErr) {
+        // before migration_mis_per_person_occurrences.sql there is no owner_user_id
+        ({ data: occs, error: occErr } = await supabase
+          .from("mis_task_occurrences")
+          .select("*")
+          .eq("assigned_user_id", uid)
+          .neq("status", "Completed"));
+      }
       if (!occErr && Array.isArray(occs)) {
         occs
           .filter((o) => !misIds.has(Number(o.mis_task_id)))
@@ -329,7 +340,7 @@ export const fetchAllUserTasksForHandover = async ({ userId, userNames = [] }) =
               source: "mis_occ",
               id: o.id,
               ref: `MIS-OCC #${o.id}`,
-              title: `MIS Occurrence #${o.mis_task_id || o.id}`,
+              title: o.mis_task?.task_name || `MIS Occurrence #${o.mis_task_id || o.id}`,
               party: "—",
               system: null,
               dueDate: dayOf(o.due_date),
@@ -341,6 +352,35 @@ export const fetchAllUserTasksForHandover = async ({ userId, userNames = [] }) =
       }
     }),
   ]);
+
+  // Companies this person is account manager of. Moving them is what moves
+  // their general MIS tasks for good: the occurrence sync gives general MIS
+  // tasks to whoever manages an active company.
+  try {
+    const { data: cos, error: coErr } = await supabase
+      .from("users")
+      .select("id, name, company_name, is_active")
+      .eq("role", "company")
+      .eq("account_manager_id", uid);
+    if (coErr) throw coErr;
+    (cos || []).forEach((c) => {
+      tasks.push({
+        key: `company_manager-${c.id}`,
+        source: "company_manager",
+        id: c.id,
+        ref: `Company #${c.id}`,
+        title: "Account manager of this company",
+        party: c.company_name || c.name || "—",
+        system: null,
+        dueDate: "",
+        status: c.is_active === false ? "Inactive company" : "Active",
+        field: "account_manager_id",
+        raw: c,
+      });
+    });
+  } catch (e) {
+    warnings.push(`Companies: ${e?.message || e}`);
+  }
 
   return { tasks, warnings };
 };
@@ -440,11 +480,35 @@ export const transferHandoverTasks = async ({
           .eq("mis_task_id", t.id)
           .neq("status", "Completed");
       } else if (t.source === "mis_occ") {
-        const { error } = await supabase
-          .from("mis_task_occurrences")
-          .update({ assigned_user_id: to })
-          .eq("id", t.id);
+        // A permanent handover moves ownership too. When the new person already has
+        // their own row for that task and date, ownership cannot move (one row per
+        // person per date), so only the doer changes and the row stays "for" the
+        // old owner. Rows they merely covered on someone's leave keep their owner.
+        const ownsIt = t.raw?.owner_user_id != null && Number(t.raw.owner_user_id) === from;
+        let error = null;
+        if (ownsIt) {
+          ({ error } = await supabase
+            .from("mis_task_occurrences")
+            .update({ owner_user_id: to, assigned_user_id: to })
+            .eq("id", t.id));
+          if (error?.code === "23505") error = "conflict";
+        }
+        if (!ownsIt || error === "conflict") {
+          ({ error } = await supabase
+            .from("mis_task_occurrences")
+            .update({ assigned_user_id: to })
+            .eq("id", t.id));
+        }
         if (error) throw error;
+      } else if (t.source === "company_manager") {
+        const { data, error } = await supabase
+          .from("users")
+          .update({ account_manager_id: to })
+          .eq("id", t.id)
+          .eq("account_manager_id", from)
+          .select("id");
+        if (error) throw error;
+        if (!data || data.length === 0) throw new Error("Company was already moved by someone else.");
       } else if (t.source === "order_mis") {
         const { error } = await supabase
           .from("orders")

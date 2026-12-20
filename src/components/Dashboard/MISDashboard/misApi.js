@@ -4,7 +4,7 @@
  * migration has not been run, the dashboard still works and the history features say so.
  */
 import supabase from "../../../supabaseClient";
-import { syncTaskOccurrences } from "../../../services/schemaApi";
+import { syncTaskOccurrences, fetchStageRows } from "../../../services/schemaApi";
 import { pageAllOrThrow } from "../../../utils/pageAll";
 
 // PostgREST caps one response at 1000 rows; pages are fetched in parallel
@@ -43,13 +43,10 @@ export const fetchMisPeople = async () => {
   }));
 };
 
-const MAIN_SELECT = `*,
-  company:users!user_tasks_company_id_fkey ( id, name, company_name ),
-  systems ( id, name )`;
-
-const SUB_SELECT = `*,
-  company:users!task_subtasks_company_id_fkey ( id, name, company_name ),
-  systems ( id, name )`;
+// Embedding company / system joins made PostgREST build very large JSON; plain rows plus
+// two small lookups (attached below) are much lighter and faster.
+const MAIN_SELECT = "*";
+const SUB_SELECT = "*";
 
 const TESTING_SELECT = `id, task_id, subtask_id, tester_id, tester_type, expected_testing_date, assigned_at,
   created_at, updated_at, test_status, tested_at, type_of_product,
@@ -57,6 +54,16 @@ const TESTING_SELECT = `id, task_id, subtask_id, tester_id, tester_type, expecte
   subtask:task_subtasks!task_testing_subtask_id_fkey ( task_no ),
   company:users!task_testing_company_id_fkey ( id, name, company_name ),
   system:systems!task_testing_system_id_fkey ( id, name )`;
+
+// Pipeline stages are owned by one person each (the work belongs to them until it is done):
+// Task Table assigning + Assign Tester + Approval For Delivery -> Chetan, Inform To Customer -> Khushi.
+export const STAGE_OWNER_NAMES = { chetan: "chetan", khushi: "khushi" };
+
+const findUserId = (users, first) => {
+  const hit = users.find((u) => String(u.name || "").trim().toLowerCase().split(/\s+/)[0] === first)
+    || users.find((u) => String(u.username || "").trim().toLowerCase().startsWith(first));
+  return hit ? Number(hit.id) : null;
+};
 
 /**
  * Loads every work source. `onlyUserId` restricts to one person (non-admins).
@@ -76,12 +83,36 @@ export const fetchMisSources = async ({ onlyUserId = null } = {}) => {
     }
   };
 
-  const [mainTasks, issueTasks, testing, delegations, checklist] = await Promise.all([
-    safe("Tasks", () =>
-      pageAll(() => own(supabase.from("user_tasks").select(MAIN_SELECT), "assigned_member_1").order("id", { ascending: true }))
+  // one shared read of users (company names for tasks + caller names for weekly calls) and systems
+  const lookupsP = Promise.all([
+    pageAll(() => supabase.from("users").select("id, name, username, company_name").order("id", { ascending: true })).catch(() => []),
+    pageAll(() => supabase.from("systems").select("id, name").order("id", { ascending: true })).catch(() => []),
+  ]);
+  const withLookups = async (rows) => {
+    const [users, systems] = await lookupsP;
+    const userBy = new Map(users.map((u) => [String(u.id), u]));
+    const sysBy = new Map(systems.map((x) => [String(x.id), x]));
+    return rows.map((r) => {
+      const c = r.company_id != null ? userBy.get(String(r.company_id)) : null;
+      const sy = r.system_id != null ? sysBy.get(String(r.system_id)) : null;
+      return {
+        ...r,
+        company: c ? { id: c.id, name: c.name, company_name: c.company_name } : null,
+        systems: sy ? { id: sy.id, name: sy.name } : null,
+      };
+    });
+  };
+
+  const [mainTasks, issueTasks, testing, delegations, checklist, weeklyCalls, misTasks] = await Promise.all([
+    safe("Tasks", async () =>
+      withLookups(
+        await pageAll(() => own(supabase.from("user_tasks").select(MAIN_SELECT), "assigned_member_1").order("id", { ascending: true }))
+      )
     ),
-    safe("Issue tasks", () =>
-      pageAll(() => own(supabase.from("task_subtasks").select(SUB_SELECT), "assigned_member_1").order("id", { ascending: true }))
+    safe("Issue tasks", async () =>
+      withLookups(
+        await pageAll(() => own(supabase.from("task_subtasks").select(SUB_SELECT), "assigned_member_1").order("id", { ascending: true }))
+      )
     ),
     safe("Testing", () =>
       pageAll(() =>
@@ -121,9 +152,108 @@ export const fetchMisSources = async ({ onlyUserId = null } = {}) => {
           task_time: o.checklist?.task_time || null,
         }));
     }),
+    safe("Weekly calls", async () => {
+      await syncTaskOccurrences().catch(() => {});
+      const [rows, people] = await Promise.all([
+        pageAll(() =>
+          supabase
+            .from("weekly_call_occurrences")
+            .select(
+              "id, weekly_call_id, calling_person_id, due_date, status, completed_at, updated_at, created_at, weekly_call:weekly_calls!weekly_call_id ( task_description, responsible_person, party_name, calling_person_id, calling_person_name, is_active )"
+            )
+            .order("id", { ascending: true })
+        ),
+        // older templates name the caller instead of storing calling_person_id
+        lookupsP.then(([users]) => users),
+      ]);
+      const idByName = new Map();
+      for (const u of people) {
+        for (const n of [u.name, u.username]) {
+          const k = String(n || "").trim().toLowerCase();
+          if (k && !idByName.has(k)) idByName.set(k, Number(u.id));
+        }
+      }
+      return rows
+        .filter((o) => o.weekly_call?.is_active !== false || String(o.status || "").toLowerCase() === "completed")
+        .map((o) => {
+          const tpl = o.weekly_call || {};
+          const owner =
+            o.calling_person_id ??
+            tpl.calling_person_id ??
+            idByName.get(String(tpl.calling_person_name || "").trim().toLowerCase()) ??
+            null;
+          return {
+            id: o.id,
+            weekly_call_id: o.weekly_call_id,
+            assigned_to: owner,
+            due_date: o.due_date ? String(o.due_date).slice(0, 10) : null,
+            status: o.status || "Pending",
+            completed_at: o.completed_at,
+            updated_at: o.updated_at,
+            task_name: tpl.task_description || `Call ${tpl.responsible_person || ""}`.trim() || "Weekly call",
+            party: tpl.party_name || "",
+          };
+        })
+        .filter((r) => !onlyUserId || Number(r.assigned_to) === Number(onlyUserId));
+    }),
+    safe("MIS tasks", async () => {
+      await syncTaskOccurrences().catch(() => {});
+      const base =
+        "id, mis_task_id, assigned_user_id, due_date, status, completed_at, updated_at, created_at, mis_task:mis_tasks!mis_task_id ( task_name, description, assigned_user_id, is_active )";
+      const load = (select) =>
+        pageAll(() =>
+          own(supabase.from("mis_task_occurrences").select(select), "assigned_user_id").order("id", { ascending: true })
+        );
+      // order_id / its FK is missing on older schemas: fall back to the rows without the order
+      const rows = await load(`${base}, order:orders!order_id ( serial_number, party_name )`).catch(() => load(base));
+      return rows
+        .filter((o) => o.mis_task?.is_active !== false || String(o.status || "").toLowerCase() === "completed")
+        .map((o) => ({
+          id: o.id,
+          mis_task_id: o.mis_task_id,
+          // the person doing this date's work (handover moves assigned_user_id)
+          assigned_to: o.assigned_user_id ?? o.mis_task?.assigned_user_id ?? null,
+          due_date: o.due_date ? String(o.due_date).slice(0, 10) : null,
+          status: o.status || "Pending",
+          completed_at: o.completed_at,
+          updated_at: o.updated_at,
+          task_name: o.mis_task?.task_name || o.mis_task?.description || "MIS task",
+          order_ref: o.order?.serial_number || "",
+          party: o.order?.party_name || "",
+        }));
+    }),
   ]);
 
-  return { mainTasks, issueTasks, testing, delegations, checklist, warnings };
+  const stages = await safe("Stages", async () => {
+    const [users] = await lookupsP;
+    const chetanId = findUserId(users, STAGE_OWNER_NAMES.chetan);
+    const khushiId = findUserId(users, STAGE_OWNER_NAMES.khushi);
+    const wants = (id) => id != null && (!onlyUserId || Number(onlyUserId) === id);
+    const out = [];
+    if (wants(chetanId)) {
+      // Task Table: every task waits for Chetan until it is handed to someone
+      const taskRows = onlyUserId
+        ? await pageAll(() =>
+            supabase
+              .from("user_tasks")
+              .select("id, task_no, status, assigned_member_1, assigned_at, given_date, created_at, updated_at, description_of_work, company_id")
+              .order("id", { ascending: true })
+          )
+        : mainTasks;
+      for (const r of taskRows) out.push({ stage: "task", ownerId: chetanId, row: r });
+    }
+    if (wants(chetanId) || wants(khushiId)) {
+      const { assign, approval, inform } = await fetchStageRows();
+      if (wants(chetanId)) {
+        for (const r of assign) out.push({ stage: "assign", ownerId: chetanId, row: r });
+        for (const r of approval) out.push({ stage: "approval", ownerId: chetanId, row: r });
+      }
+      if (wants(khushiId)) for (const r of inform) out.push({ stage: "inform", ownerId: khushiId, row: r });
+    }
+    return out;
+  });
+
+  return { mainTasks, issueTasks, testing, delegations, checklist, weeklyCalls, misTasks, stages, warnings };
 };
 
 // ─── Commitments ────────────────────────────────────────────────────────────
@@ -365,4 +495,45 @@ export const saveMisSettings = async (patch, userId) => {
     .from("mis_settings")
     .upsert({ id: 1, ...patch, updated_by: userId || null, updated_at: new Date().toISOString() }, { onConflict: "id" });
   if (error) throw error;
+};
+
+// ─── Sheet history (old MIS score sheet, table from migration_mis_sheet_history.sql) ──────────
+
+/** Distinct weeks of the imported sheet, newest first: [{ from, to }]. */
+export const fetchSheetHistoryPeriods = async () => {
+  const { data, error } = await supabase
+    .from("mis_sheet_history")
+    .select("date_start, date_end")
+    .order("date_start", { ascending: false })
+    .limit(5000);
+  if (error) {
+    if (isMissingTable(error)) return { periods: [], missing: true };
+    throw error;
+  }
+  const seen = new Map();
+  for (const r of data || []) if (!seen.has(r.date_start)) seen.set(r.date_start, { from: r.date_start, to: r.date_end });
+  return { periods: [...seen.values()], missing: false };
+};
+
+/** One week of the imported sheet; onlyEmployeeId limits it to a single person (non-admin view). */
+export const fetchSheetHistoryRows = async (dateStart, onlyEmployeeId = null) => {
+  let q = supabase.from("mis_sheet_history").select("*").eq("date_start", dateStart).order("person_name", { ascending: true });
+  if (onlyEmployeeId) q = q.eq("employee_id", onlyEmployeeId);
+  const { data, error } = await q;
+  if (error) throw error;
+  return data || [];
+};
+
+/** All imported rows whose week starts between two dates (inclusive); used for monthly / yearly roll-ups. */
+export const fetchSheetHistoryRange = async (fromDate, toDate, onlyEmployeeId = null) => {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    let q = supabase.from("mis_sheet_history").select("*").gte("date_start", fromDate).lte("date_start", toDate).order("date_start", { ascending: true }).range(from, from + 999);
+    if (onlyEmployeeId) q = q.eq("employee_id", onlyEmployeeId);
+    const { data, error } = await q;
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
 };

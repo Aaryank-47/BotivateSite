@@ -34,6 +34,7 @@ const SOURCE_BADGE = {
   mis_template: "bg-rose-50 text-rose-700 border-rose-200",
   mis_occ: "bg-rose-50 text-rose-700 border-rose-200",
   order_mis: "bg-orange-50 text-orange-700 border-orange-200",
+  company_manager: "bg-indigo-50 text-indigo-700 border-indigo-200",
 };
 
 export default function TaskHandoverModal({ user, onClose, onUserDeactivated }) {
