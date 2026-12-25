@@ -1734,7 +1734,11 @@ function useMISTasksPanel({ userRole, user, userFilterData }) {
           const da = a._cycle.scheduledDate ? a._cycle.scheduledDate.getTime() : Number.MAX_SAFE_INTEGER;
           const db = b._cycle.scheduledDate ? b._cycle.scheduledDate.getTime() : Number.MAX_SAFE_INTEGER;
           if (da !== db) return da - db;
-          return Number(a.id || 0) - Number(b.id || 0);
+          // same date: keep one company's tasks together
+          const byCompany = String(a.managed_companies?.[0] || "").localeCompare(
+            String(b.managed_companies?.[0] || "")
+          );
+          return byCompany || Number(a.id || 0) - Number(b.id || 0);
         }),
     [enrichedRows]
   );

@@ -854,7 +854,7 @@ export default function TaskList({
                         ))}
                     </Select>
                 )}
-                {!isCompanyUser && type !== "pending" && (
+                {!isCompanyUser && isCombinedView && (
                     <Select
                         value={filterStatus}
                         onChange={(e) => setFilterStatus(e.target.value)}

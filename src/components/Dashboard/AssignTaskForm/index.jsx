@@ -6,6 +6,7 @@ import CompanyForm from "./CompanyForm";
 import { CheckCircle2, AlertCircle } from "lucide-react";
 import {
   createEmplTask,
+  assertCompanyActive,
   createSystemForCompany,
   uploadAttachment,
 } from "../../../services/schemaApi";
@@ -369,6 +370,11 @@ export default function AssignTaskForm({
     setUploadProgress("Preparing submission...");
 
     try {
+      // Before any upload or system creation: an inactive company must not write anything.
+      if (userRole === "company") {
+        await assertCompanyActive(companyData?.companyId || formData.companyId);
+      }
+
       let attachmentUrl = "";
       if (formData.attachment) {
         setUploadProgress("Uploading file...");

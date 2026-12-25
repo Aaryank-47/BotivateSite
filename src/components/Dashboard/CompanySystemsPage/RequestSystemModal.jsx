@@ -1,6 +1,6 @@
 import { useState } from "react";
 import Modal, { Field, inputClass } from "../shared/Modal";
-import { createSystemRequest, uploadAttachment } from "../../../services/schemaApi";
+import { assertCompanyActive, createSystemRequest, uploadAttachment } from "../../../services/schemaApi";
 import { friendlyError } from "../../../utils/friendlyError";
 
 /**
@@ -28,6 +28,7 @@ export default function RequestSystemModal({ companyData, onClose, onSaved }) {
 
     setSaving(true);
     try {
+      await assertCompanyActive(companyData.companyId);
       const attachmentUrl = file ? await uploadAttachment(file) : null;
       await createSystemRequest({
         companyId: companyData.companyId,

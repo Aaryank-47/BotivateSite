@@ -332,6 +332,11 @@ export const fetchAllUserTasksForHandover = async ({ userId, userNames = [] }) =
           .neq("status", "Completed"));
       }
       if (!occErr && Array.isArray(occs)) {
+        const companyIds = [...new Set(occs.map((o) => o.company_id).filter(Boolean))];
+        const { data: comps } = companyIds.length
+          ? await supabase.from("users").select("id, name, company_name").in("id", companyIds)
+          : { data: [] };
+        const compMap = new Map((comps || []).map((c) => [Number(c.id), c.company_name || c.name]));
         occs
           .filter((o) => !misIds.has(Number(o.mis_task_id)))
           .forEach((o) => {
@@ -341,7 +346,7 @@ export const fetchAllUserTasksForHandover = async ({ userId, userNames = [] }) =
               id: o.id,
               ref: `MIS-OCC #${o.id}`,
               title: o.mis_task?.task_name || `MIS Occurrence #${o.mis_task_id || o.id}`,
-              party: "—",
+              party: compMap.get(Number(o.company_id)) || "—",
               system: null,
               dueDate: dayOf(o.due_date),
               status: o.status || "Pending",
@@ -484,7 +489,12 @@ export const transferHandoverTasks = async ({
         // their own row for that task and date, ownership cannot move (one row per
         // person per date), so only the doer changes and the row stays "for" the
         // old owner. Rows they merely covered on someone's leave keep their owner.
-        const ownsIt = t.raw?.owner_user_id != null && Number(t.raw.owner_user_id) === from;
+        // A company-wise row's owner follows the company's account manager (the
+        // database sync moves it), so here only the doer changes.
+        const ownsIt =
+          t.raw?.company_id == null &&
+          t.raw?.owner_user_id != null &&
+          Number(t.raw.owner_user_id) === from;
         let error = null;
         if (ownsIt) {
           ({ error } = await supabase

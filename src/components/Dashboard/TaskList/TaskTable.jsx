@@ -274,6 +274,7 @@ export default function TaskTable({
     })),
     ...(!isCompanyUser ? [{ label: "Status", width: COL.status.width }] : []),
     { label: "Planned Date", width: 150 },
+    ...(type === "completed" ? [{ label: "Completed Date", width: 160 }] : []),
     { label: "Delay", width: 120 },
   ];
 
@@ -452,12 +453,19 @@ export default function TaskTable({
             {task.timeRequired ? task.timeRequired : <EmptyDash />}
           </span>
         </td>
+        {type === "completed" && (
+          <td className={tdClass} style={{ width: 160, minWidth: 160 }}>
+            <span className="whitespace-nowrap">
+              {task.completedAtRaw ? formatDateTime(task.completedAtRaw) : <EmptyDash />}
+            </span>
+          </td>
+        )}
         <td className={tdClass} style={{ width: 120, minWidth: 120 }}>
           {(() => {
             if (!task.expectedDateRaw && !task.timeRequired) return <EmptyDash />;
             const plannedRaw = task.expectedDateRaw || task.timeRequired;
-            const actual = task.actual2 || null;
-            const delay = calcDelay(plannedRaw, actual);
+            const actual = task.completedAtRaw;
+            const delay = task.uiStatus === "completed" && !actual ? null : calcDelay(plannedRaw, actual);
             if (!delay) return <EmptyDash />;
             return (
               <span className={`inline-flex px-2 py-0.5 text-xs font-medium rounded-full whitespace-nowrap ${delay.overdue ? "bg-red-100 text-red-800" : "bg-green-100 text-green-800"}`}>

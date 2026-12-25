@@ -84,7 +84,7 @@ export default function Insights({ rows, onOpenPerson, periodLabel }) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <Card icon={Trophy} iconClass="text-emerald-600" title="Top 5 Best Performers" subtitle="% Done, then on time, work done, issues" badge={periodLabel}>
+        <Card icon={Trophy} iconClass="text-emerald-600" title="Top 5 Best Performers" subtitle="% Done, then on time, work done" badge={periodLabel}>
           {best.length ? (
             best.map((r, i) => (
               <PersonLine
@@ -134,7 +134,7 @@ export default function Insights({ rows, onOpenPerson, periodLabel }) {
                 tone="bg-rose-500 text-white"
                 onOpen={onOpenPerson}
                 right={<span className="text-rose-600">{pctText(r.pctDone)}</span>}
-                sub={`${r.done}/${r.target} done · ${r.allPending} backlog${r.issuesRaised ? ` · ${r.issuesRaised} issues` : ""}`}
+                sub={`${r.done}/${r.target} done · ${r.allPending} backlog`}
               />
             ))
           ) : (

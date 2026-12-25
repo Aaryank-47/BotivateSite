@@ -35,6 +35,7 @@ import {
   Rocket,
   CalendarOff,
   Gauge,
+  History,
 } from "lucide-react"
 
 const settingsChildIds = ["add-user", "add-company", "leave-approvals"]
@@ -94,6 +95,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
   const [checklistOpen, setChecklistOpen] = useState(false)
   const [orderOpen, setOrderOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [misOpen, setMisOpen] = useState(false)
   const [stageCounts, setPendingCounts] = useState({})
   const [pageCounts, setPageCounts] = useState({})
   useEffect(() => subscribeCounts(setPageCounts), [])
@@ -151,6 +153,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "my-profile": "My Profile",
       "autorocket-tasks": "Autorocket Tasks",
       "mis-dashboard": "MIS Dashboard",
+      "mis-history": "History",
       "leave-approvals": "Leave Approvals"
     }
 
@@ -186,6 +189,8 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
     { id: "mis-tasks", label: getTabLabel("mis-tasks", userRole), icon: ClipboardList, key: "mis-tasks" },
     { id: "autorocket-tasks", label: getTabLabel("autorocket-tasks", userRole), icon: Rocket, key: "autorocket-tasks" },
     { id: "mis-dashboard", label: getTabLabel("mis-dashboard", userRole), icon: Gauge, key: "mis-dashboard" },
+    // same permission key as the dashboard: both belong to the MIS module
+    { id: "mis-history", label: getTabLabel("mis-history", userRole), icon: History, key: "mis-dashboard" },
     { id: "meeting", label: getTabLabel("meeting", userRole), icon: CalendarCheck, key: "meeting" },
     // company accounts only: their own systems page (click a system to see its tasks)
     ...((userRole || "").toLowerCase() === "company"
@@ -408,6 +413,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       "system-approvals",
       "autorocket-tasks",
       "mis-dashboard",
+      "mis-history",
     ]
 
     const isEmployeeRole = role === "employee" || role === "user"
@@ -502,6 +508,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
       setDelegationOpen(true)
     }
     if (settingsChildIds.includes(activeTab)) setSettingsOpen(true)
+    if (activeTab === "mis-dashboard" || activeTab === "mis-history") setMisOpen(true)
     if (
       orderChildIdsAll.includes(activeTab) ||
       activeTab === "company-systems" ||
@@ -674,12 +681,16 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
             )
             const settingsChildren = visibleTabs.filter((t) => settingsChildIds.includes(t.id))
             const settingsActive = settingsChildIds.includes(activeTab)
+            const misChildIds = ["mis-dashboard", "mis-history"]
+            const misChildren = visibleTabs.filter((t) => misChildIds.includes(t.id))
+            const misActive = misChildIds.includes(activeTab)
             const topLevelTabs = visibleTabs.filter(
               (t) =>
                 !settingsChildIds.includes(t.id) &&
                 !allChecklistIds.includes(t.id) &&
                 !tasksChildIds.includes(t.id) &&
-                !orderChildIds.includes(t.id)
+                !orderChildIds.includes(t.id) &&
+                !misChildIds.includes(t.id)
             )
             const checklistActive = allChecklistIds.includes(activeTab)
             const orderActive =
@@ -856,6 +867,19 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
               </div>
             )
 
+            const renderMisGroup = () => (
+              <div key="mis-group" className="space-y-1">
+                <button type="button" onClick={() => setMisOpen((o) => !o)} className={groupBtnClass(misActive)}>
+                  <Gauge className="w-5 h-5 flex-shrink-0" />
+                  <span className="font-medium text-[14px] leading-snug min-w-0 flex-1 truncate">MIS</span>
+                  <ChevronDown className={`w-4 h-4 flex-shrink-0 text-gray-400 transition-transform ${misOpen ? "rotate-180" : ""}`} />
+                </button>
+                {misOpen && (
+                  <div className="ml-3 space-y-1 pl-2">{misChildren.map((child) => renderTabBtn(child, { nested: true }))}</div>
+                )}
+              </div>
+            )
+
             const renderSettingsGroup = () => (
               <div key="settings-group" className="space-y-1">
                 <button
@@ -903,6 +927,7 @@ const Sidebar = ({ activeTab, setActiveTab, onClose, isMobile, user, userFilterD
             if (showTasksGroup) ordered.push(renderTasksGroup())
             if (showChecklistGroup) ordered.push(renderChecklistGroup())
             if (showOrderGroup) ordered.push(renderOrderGroup())
+            if (misChildren.length > 0) ordered.push(renderMisGroup())
             topLevelTabs.forEach((tab) => {
               if (tab.id !== "meeting" && !used.has(tab.id)) ordered.push(renderTabBtn(tab))
             })

@@ -63,13 +63,14 @@ const MeetingTrainingPage = lazy(() => import("../Meeting"));
 const MISTasksPage = lazy(() => import("../MISTasks"));
 const AutorocketTasks = lazy(() => import("../AutorocketTasks"));
 const MISDashboard = lazy(() => import("../MISDashboard"));
+const MISHistory = lazy(() => import("../MISDashboard/HistoryPage"));
 const OverviewContent = lazy(() => import("./OverviewContent"));
 const ProfilePage = lazy(() => import("../ProfilePage"));
 const CompanyDashboardPage = lazy(() => import("../CompanyDashboardPage"));
 const LeaveApprovals = lazy(() => import("../LeaveApprovals"));
 
 // Tabs with their own page; any other tab (and "overview") shows the Overview content.
-const CONTENT_TABS = new Set(["add-company", "add-user", "ai-helper", "approval-delivery", "assign-task", "assign-tester", "autorocket-tasks", "checklist-assign", "checklist-pending", "company-profile", "company-systems", "company-tasks", "completed-tasks", "delegation-form", "delegation-tasks", "holidays", "inform-customer", "leave-approvals", "meeting", "mis-dashboard", "mis-tasks", "my-profile", "order-list", "pc-page", "pending-tasks", "reports", "system-approvals", "system-tasks", "tasks-table", "tester", "troubleshoot", "user-access"]);
+const CONTENT_TABS = new Set(["add-company", "add-user", "ai-helper", "approval-delivery", "assign-task", "assign-tester", "autorocket-tasks", "checklist-assign", "checklist-pending", "company-profile", "company-systems", "company-tasks", "completed-tasks", "delegation-form", "delegation-tasks", "holidays", "inform-customer", "leave-approvals", "meeting", "mis-dashboard", "mis-history", "mis-tasks", "my-profile", "order-list", "pc-page", "pending-tasks", "reports", "system-approvals", "system-tasks", "tasks-table", "tester", "troubleshoot", "user-access"]);
 
 const PageLoader = () => (
   <div className="flex items-center justify-center py-16">
@@ -376,7 +377,8 @@ export default function AdminDashboard({
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["mis-tasks"];
     }
 
-    if (activeTab === "mis-dashboard") {
+    // History is part of the MIS module, so it shares the MIS Dashboard permission
+    if (activeTab === "mis-dashboard" || activeTab === "mis-history") {
       if (role === "company") return false;
       if (currentPermObj && currentPermObj["mis-dashboard"] === false) return false;
       return role === "admin" || role === "superadmin" || !!currentPermObj?.["mis-dashboard"];
@@ -672,7 +674,9 @@ export default function AdminDashboard({
       case "autorocket-tasks":
         return <AutorocketTasks />;
       case "mis-dashboard":
-        return <MISDashboard user={user} userRole={userRole} userFilterData={userFilterData} />;
+        return <MISDashboard user={user} userRole={userRole} userFilterData={userFilterData} setActiveTab={setActiveTab} />;
+      case "mis-history":
+        return <MISHistory user={user} userRole={userRole} userFilterData={userFilterData} />;
       case "order-list":
         return <OrderList userRole={userRole} user={user} setActiveTab={setActiveTab} setSelectedCompanyId={setSelectedCompanyId} />;
       case "company-systems":

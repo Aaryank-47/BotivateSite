@@ -7,13 +7,9 @@ import {
   Clock,
   AlertTriangle,
   BarChart3,
-  RotateCcw,
-  Bug,
   Calendar,
   RefreshCw,
   Download,
-  History,
-  BarChart2,
   Search,
   ChevronDown,
   Bot,
@@ -21,12 +17,11 @@ import {
   Loader2,
   Info,
   Check,
+  History,
+  ArrowLeft,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import {
-  buildWorkItems,
-  countItems,
-  groupByOwner,
   totalsOf,
   weekRange,
   monthRange,
@@ -36,13 +31,10 @@ import {
   formatRange,
 } from "./misCalc";
 import {
-  fetchMisPeople,
-  fetchMisSources,
   fetchLatestCommitments,
   submitCommitments,
-  snapshotExists,
+  hasFinalSnapshot,
   captureSnapshot,
-  autoSubmitCommitments,
   fetchMisSettings,
   saveMisSettings,
 } from "./misApi";
@@ -50,11 +42,8 @@ import { downloadMisPdf } from "./misPdf";
 import { Avatar, KpiCard, PctCell, SegToggle, pctText } from "./ui";
 import Insights from "./Insights";
 import PersonModal from "./PersonModal";
-import HistoryModal from "./HistoryModal";
-import SheetHistoryModal from "./SheetHistoryModal";
+import useMisData from "./useMisData";
 import CommitmentsView from "./CommitmentsView";
-
-const FULL_ACCESS_ROLES = ["admin", "superadmin"];
 
 /** Multi-select of people for the "All Users" filter. */
 function PeoplePicker({ people, selected, onChange }) {
@@ -137,7 +126,7 @@ function AutoSubmitControl({ settings, onSave }) {
         type="button"
         onClick={() => setOpen((o) => !o)}
         className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-200 rounded-lg bg-white hover:bg-slate-50"
-        title="Save each person's closed-period score as an AUTO commitment (manual always wins)"
+        title="Auto-save the live score of the running week or month"
       >
         <Bot className="w-3.5 h-3.5 text-slate-500" /> {label} <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
       </button>
@@ -167,12 +156,9 @@ const Th = ({ children, className = "", title }) => (
   </th>
 );
 
-export default function MISDashboard({ user, userRole, userFilterData }) {
-  const role = String(userRole || user?.role || "").toLowerCase();
-  const fullAccess = FULL_ACCESS_ROLES.includes(role);
-  const myId = Number(userFilterData?.userId ?? user?.userId ?? user?.id) || null;
+export default function MISDashboard({ user, userRole, userFilterData, setActiveTab }) {
+  const { fullAccess, myId, people, itemsByOwner, warnings, loading, load, rowsFor } = useMisData({ user, userRole, userFilterData });
 
-  const [view, setView] = useState("dashboard");
   const [preset, setPreset] = useState("weekly");
   const [range, setRange] = useState(() => weekRange());
   const [selectedUsers, setSelectedUsers] = useState(() => new Set());
@@ -181,62 +167,23 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
   const [mode, setMode] = useState("positive");
   const [hideIdle, setHideIdle] = useState(false);
 
-  const [people, setPeople] = useState([]);
-  const [items, setItems] = useState([]);
-  const [warnings, setWarnings] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [loadedAt, setLoadedAt] = useState(null);
-
   const [lastCommitments, setLastCommitments] = useState(new Map());
   const [currentCommitments, setCurrentCommitments] = useState(new Map());
   const [historyMissing, setHistoryMissing] = useState(false);
+  const [view, setView] = useState("dashboard");
   const [drafts, setDrafts] = useState({});
   const [checked, setChecked] = useState(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [settings, setSettings] = useState(null);
 
   const [personId, setPersonId] = useState(null);
-  const [showHistory, setShowHistory] = useState(false);
-  const [showSheetHistory, setShowSheetHistory] = useState(false);
 
   const { from, to } = range;
   const periodType = periodTypeOf(from, to);
 
-  // ── Load all work sources once (filters are applied in memory) ──
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [ppl, src] = await Promise.all([fetchMisPeople(), fetchMisSources({ onlyUserId: fullAccess ? null : myId })]);
-      const now = new Date();
-      setPeople(fullAccess ? ppl : ppl.filter((p) => p.id === myId));
-      setItems(buildWorkItems(src, now));
-      setWarnings(src.warnings);
-      setLoadedAt(now);
-    } catch (e) {
-      toast.error(e.message || "Could not load MIS data");
-    } finally {
-      setLoading(false);
-    }
-  }, [fullAccess, myId]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
   useEffect(() => {
     if (fullAccess) fetchMisSettings().then(setSettings).catch(() => {});
   }, [fullAccess]);
-
-  const itemsByOwner = useMemo(() => groupByOwner(items), [items]);
-
-  /** Rows (one per person) for any window — used live, for snapshots and auto-submit. */
-  const rowsFor = useCallback(
-    (f, t) => {
-      const now = loadedAt || new Date();
-      return people.map((p) => ({ ...p, ...countItems(itemsByOwner.get(p.id) || [], f, t, now) }));
-    },
-    [people, itemsByOwner, loadedAt]
-  );
 
   // ── Commitments for this period type ──
   const loadCommitments = useCallback(async () => {
@@ -261,29 +208,23 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
     loadCommitments();
   }, [loadCommitments]);
 
-  // ── Closed-period automation (runs once per period per browser session, admins only) ──
-  // There is no server cron here, so the first admin to open the dashboard after a week/month
-  // closes saves its snapshot and, if switched on, the AUTO commitments.
+  // ── Auto-capture (admins only, only while Auto-Submit is on) ──
+  // Saves the live score of the running week or month (whichever is selected) each time the
+  // dashboard data loads, so the stored row follows what is on screen. There is no server cron:
+  // the first load after a period closes saves its final score once.
   useEffect(() => {
-    if (!fullAccess || loading || !people.length || historyMissing) return;
+    if (!fullAccess || loading || !people.length || historyMissing || !settings?.auto_submit_enabled) return;
+    const monthly = settings.auto_submit_period === "MONTHLY";
+    const type = monthly ? "MONTHLY" : "WEEKLY";
+    const current = monthly ? monthRange(new Date()) : weekRange(new Date());
+    const closed = monthly ? previousMonthRange() : previousWeekRange();
+    const save = (r) => captureSnapshot(rowsFor(r.from, r.to), { type, ...r }, myId);
     const run = async () => {
-      for (const [type, r] of [
-        ["WEEKLY", previousWeekRange()],
-        ["MONTHLY", previousMonthRange()],
-      ]) {
-        const key = `mis-auto-${type}-${r.from}`;
-        if (sessionStorage.getItem(key)) continue;
-        sessionStorage.setItem(key, "1");
-        try {
-          const period = { type, ...r };
-          const rows = rowsFor(r.from, r.to);
-          const exists = await snapshotExists(type, r.from);
-          if (exists === false) await captureSnapshot(rows, period, myId);
-          const s = settings || (await fetchMisSettings());
-          if (s?.auto_submit_enabled && s.auto_submit_period === type) await autoSubmitCommitments(rows, period);
-        } catch (e) {
-          console.warn("MIS auto snapshot/submit skipped", e);
-        }
+      try {
+        await save(current);
+        if ((await hasFinalSnapshot(type, closed)) === false) await save(closed);
+      } catch (e) {
+        console.warn("MIS auto-capture skipped", e);
       }
     };
     run();
@@ -337,12 +278,6 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
     }
   };
 
-  const captureFromHistory = async (period) => {
-    const list = rowsFor(period.from, period.to);
-    await captureSnapshot(list, period, myId);
-    return list.length;
-  };
-
   const saveSettings = async (patch) => {
     try {
       await saveMisSettings(patch, myId);
@@ -353,8 +288,26 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
     }
   };
 
-  if (view === "history") {
-    return <CommitmentsView onBack={() => setView("dashboard")} canDelete={fullAccess} restrictToUserId={fullAccess ? null : myId} />;
+  if (view === "commitments") {
+    return (
+      <div className="p-4 sm:p-6 space-y-5 bg-slate-50/50 min-h-full">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setView("dashboard");
+              loadCommitments(); // a commitment may have been deleted there
+            }}
+            className="p-2 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800"
+            aria-label="Back to dashboard"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <h1 className="text-2xl font-semibold text-slate-900">{fullAccess ? "Commitments" : "My Commitments"}</h1>
+        </div>
+        <CommitmentsView canDelete={fullAccess} restrictToUserId={fullAccess ? null : myId} />
+      </div>
+    );
   }
 
   const periodWord = periodType === "MONTHLY" ? "month" : "week";
@@ -376,21 +329,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
           {fullAccess && <AutoSubmitControl settings={settings} onSave={saveSettings} />}
           <button
             type="button"
-            onClick={() => setShowHistory(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-          >
-            <BarChart2 className="w-3.5 h-3.5" /> Performance history
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSheetHistory(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50"
-          >
-            <History className="w-3.5 h-3.5" /> Score history
-          </button>
-          <button
-            type="button"
-            onClick={() => setView("history")}
+            onClick={() => setView("commitments")}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50"
           >
             <History className="w-3.5 h-3.5" /> Commitments
@@ -474,15 +413,13 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
       )}
 
       {/* KPI cards: sums over the rows on screen */}
-      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-9 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
         <KpiCard value={totals.employees} label="Total employees" icon={Users} tone="blue" />
         <KpiCard value={totals.target} label="Total target" icon={Target} tone="indigo" title="Work whose deadline (expected date) falls inside the period, up to today. Open work of later days is counted once its day arrives" />
         <KpiCard value={totals.done} label="Completed" icon={CheckCircle2} tone="green" />
         <KpiCard value={totals.pending} label="Pending (period)" icon={Clock} tone="orange" />
         <KpiCard value={totals.allPending} label="All pending (till date)" icon={AlertTriangle} tone="red" title="Every open item planned before now, range ignored" />
         <KpiCard value={totals.upcoming} label="Due today (upcoming)" icon={Calendar} tone="orange" title="Open items due today (not yet overdue). Future days of this week are not counted until they arrive" />
-        <KpiCard value={totals.revised} label="Revised dates" icon={RotateCcw} tone="violet" title="Items of this period whose due date was moved later" />
-        <KpiCard value={totals.issuesRaised} label="Issues raised" icon={Bug} tone="slate" title="Rework tasks raised after testing / approval / inform in this period" />
         <KpiCard
           value={mode === "negative" ? (totals.pctNotDone == null ? "—" : `-${totals.pctNotDone}%`) : pctText(totals.pctDone)}
           label={mode === "negative" ? "Not done rate" : "Completion rate"}
@@ -538,10 +475,10 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
         )}
 
         <div className="overflow-x-auto">
-          <table className="w-full text-xs min-w-[1500px]">
+          <table className="w-full text-xs min-w-[1200px]">
             <thead>
               <tr className="bg-slate-50 border-y border-slate-100">
-                <th colSpan={fullAccess ? 12 : 11} className="px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                <th colSpan={fullAccess ? 9 : 8} className="px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-slate-500">
                   This period
                 </th>
                 <th colSpan={3} className="px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-rose-600 bg-amber-50/60 border-l border-slate-100">
@@ -568,23 +505,20 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
                 <Th className="text-left">Name</Th>
                 <Th className="text-left">Department</Th>
                 <Th className="text-right" title="Work planned inside the period">Target</Th>
-                <Th className="text-right">Actual done</Th>
+                <Th className="text-right" title="Actual work done inside the period">Done</Th>
                 <Th className="text-right">{mode === "negative" ? "% Not done" : "% Done"}</Th>
                 <Th className="text-right" title="Of the FINISHED work, share finished by its deadline (expected date)">
-                  {mode === "negative" ? "% Late" : "% Done on time"}
+                  {mode === "negative" ? "% Delay" : "% Done on time"}
                 </Th>
                 <Th className="text-right">Pending</Th>
                 <Th className="text-right" title="All open work planned before now">All pending</Th>
-                <Th className="text-right" title="Open items due today (not yet overdue). Future days of this week are not counted until they arrive">Upcoming</Th>
-                <Th className="text-right" title="Items of this period whose due date was moved later">Revised</Th>
-                <Th className="text-right" title="Issue / rework tasks raised in this period">Issues</Th>
                 <Th className="text-right bg-amber-50/60 border-l border-slate-100">Planned % not done</Th>
-                <Th className="text-right bg-amber-50/60">Planned % late</Th>
+                <Th className="text-right bg-amber-50/60">Planned % delay</Th>
                 <Th className="text-left bg-amber-50/60">Commitment</Th>
                 {fullAccess && (
                   <>
                     <Th className="text-center bg-blue-50/50 border-l border-slate-100">Plan % not done</Th>
-                    <Th className="text-center bg-blue-50/50">Plan % late</Th>
+                    <Th className="text-center bg-blue-50/50">Plan % delay</Th>
                     <Th className="text-left bg-blue-50/50">Next commitment</Th>
                   </>
                 )}
@@ -593,14 +527,14 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan={18} className="py-16 text-center text-slate-400">
+                  <td colSpan={15} className="py-16 text-center text-slate-400">
                     <Loader2 className="w-6 h-6 animate-spin inline-block" />
                   </td>
                 </tr>
               )}
               {!loading && rows.length === 0 && (
                 <tr>
-                  <td colSpan={18} className="py-12 text-center text-slate-400">
+                  <td colSpan={15} className="py-12 text-center text-slate-400">
                     Nobody matches these filters.
                   </td>
                 </tr>
@@ -638,8 +572,12 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
                         </button>
                       </td>
                       <td className="px-3 py-2.5 text-slate-600">{r.department}</td>
-                      <td className="px-3 py-2.5 text-right tabular-nums font-medium">{r.target}</td>
-                      <td className="px-3 py-2.5 text-right tabular-nums">{r.done}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                        {r.target}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                        {r.done}
+                      </td>
                       <td className="px-3 py-2.5 text-right">
                         <PctCell good={r.pctDone} bad={r.pctNotDone} mode={mode} />
                       </td>
@@ -652,9 +590,6 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
                         </span>
                       </td>
                       <td className={`px-3 py-2.5 text-right tabular-nums ${r.allPending ? "text-rose-600 font-semibold" : "text-slate-500"}`}>{r.allPending}</td>
-                      <td className={`px-3 py-2.5 text-right tabular-nums ${r.upcoming ? "text-orange-600 font-semibold" : "text-slate-400"}`}>{r.upcoming}</td>
-                      <td className={`px-3 py-2.5 text-right tabular-nums ${r.revised ? "text-violet-700 font-semibold" : "text-slate-400"}`}>{r.revised}</td>
-                      <td className={`px-3 py-2.5 text-right tabular-nums ${r.issuesRaised ? "text-rose-600 font-semibold" : "text-slate-400"}`}>{r.issuesRaised}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums bg-amber-50/30 border-l border-slate-100">{lc ? `${lc.planned_not_done}%` : "—"}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums bg-amber-50/30">{lc ? `${lc.planned_late}%` : "—"}</td>
                       <td className="px-3 py-2.5 bg-amber-50/30 max-w-[220px]">
@@ -709,7 +644,7 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
         <ul className="list-disc pl-5 mt-2 space-y-1">
           <li>
             <b>Deadline</b>: read exactly as stored on the task — the Expected date (else Time Required), same as the Task Table. The MIS never changes it.
-            Late = finished after that deadline's date <b>and time</b> (an Expected date saved by the task form falls at 5:30 PM IST). Delay is shown as days, hours and minutes,
+            Delay = finished after that deadline's date <b>and time</b> (an Expected date saved by the task form falls at 5:30 PM IST). Delay is shown as days, hours and minutes,
             like the Task List. Each person's countdown (days taken / days running) is shown from the day the task was assigned to them.
           </li>
           <li>
@@ -723,17 +658,26 @@ export default function MISDashboard({ user, userRole, userFilterData }) {
             <b>% Done on time</b>: of the finished work, the share finished by its deadline. <b>Pending</b>: still open. <b>All pending</b>: every open item planned
             before now, whatever the period.
           </li>
-          <li>
-            <b>Revised</b>: items of the period whose expected date was moved later (planned-date improvisation). <b>Issues</b>: rework tasks raised in the period after a failed test,
-            approval or inform; each issue is also counted as its own work item with its own planned date.
-          </li>
           <li>Weekly = Monday to Saturday. Work belongs to Assigned Member 1 (tasks / issues), the tester (testing) or the assignee (delegation / checklist / MIS task) or the calling person (weekly call).</li>
         </ul>
       </details>
 
-      {personRow && <PersonModal row={personRow} items={itemsByOwner.get(personRow.id) || []} from={from} to={to} onClose={() => setPersonId(null)} />}
-      {showSheetHistory && <SheetHistoryModal onClose={() => setShowSheetHistory(false)} onlyEmployeeId={fullAccess ? null : myId} />}
-      {showHistory && <HistoryModal onClose={() => setShowHistory(false)} canCapture={fullAccess} onCapture={captureFromHistory} />}
+      {personRow && (
+        <PersonModal
+          row={personRow}
+          items={itemsByOwner.get(personRow.id) || []}
+          from={from}
+          to={to}
+          onClose={() => setPersonId(null)}
+          onViewHistory={
+            setActiveTab &&
+            (() => {
+              sessionStorage.setItem("mis-history-search", personRow.name);
+              setActiveTab("mis-history");
+            })
+          }
+        />
+      )}
     </div>
   );
 }

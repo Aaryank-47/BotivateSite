@@ -2,12 +2,15 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
-import { Search, RefreshCw, ListChecks, Users, Layers, CalendarRange, Send, MessageSquarePlus, X } from "lucide-react";
+import { Search, RefreshCw, ListChecks, Users, Layers, CalendarRange, Send, MessageSquarePlus, X, CheckCircle2, CheckCheck } from "lucide-react";
 import supabase from "../../../supabaseClient";
 import { friendlyError } from "../../../utils/friendlyError";
 import {
   SOURCES,
   loadPcData,
+  completePcTask,
+  completePcTasksBulk,
+  canAdminComplete,
   groupByUser,
   groupBySystem,
   resolveCurrentUserId,
@@ -56,7 +59,7 @@ const RANGES = [
   { key: "90", label: "Last 90 days", from: () => daysAgoStr(90) },
 ];
 
-export default function PCPage({ userRole = "admin", user, userFilterData }) {
+export default function PCPage({ userRole = "", user, userFilterData }) {
   const [view, setView] = useState("delegation");
   const [rangeKey, setRangeKey] = useState("month");
   const [data, setData] = useState({ pending: [], completed: [] });
@@ -69,13 +72,17 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
   const [fuFilter, setFuFilter] = useState("all");
   const [panelRow, setPanelRow] = useState(null);
   const [listMode, setListMode] = useState("pending"); // pending | completed (Delegation + All tasks tables)
-  const [selected, setSelected] = useState(() => new Set()); // row._key of rows picked for a bulk follow-up
+  const [selected, setSelected] = useState(() => new Set()); // row._key of rows picked for bulk actions
   const [bulkRows, setBulkRows] = useState(null); // rows frozen when the bulk dialog opens
+  const [completingKeys, setCompletingKeys] = useState(() => new Set());
+  const [bulkCompleting, setBulkCompleting] = useState(false);
+  const [confirmBulkComplete, setConfirmBulkComplete] = useState(false);
 
   const currentUserId = resolveCurrentUserId(user, userFilterData);
   const currentUsername = resolveCurrentUsername(user, userFilterData);
   const role = resolveRole(userRole, user, userFilterData);
   const isRestricted = role === "employee" || role === "user";
+  const canCompleteTasks = role === "admin" || role === "superadmin" || !!userFilterData?.isAdmin;
   const currentName = resolveCurrentName(user, userFilterData);
   const followupBy = useMemo(() => ({ id: currentUserId, name: currentName }), [currentUserId, currentName]);
 
@@ -194,10 +201,84 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
     () => attachFu(data.completed).sort((a, b) => String(b.done_date || "").localeCompare(String(a.done_date || ""))),
     [attachFu, data.completed]
   );
-  const selectedRows = useMemo(
-    () => pendingAll.filter((r) => selected.has(r._key) && canSelectForFollowup(r)),
-    [pendingAll, selected]
+  const canSelectRow = useCallback(
+    (r) => {
+      if (!r || r.is_done) return false;
+      if (canCompleteTasks && canAdminComplete(r)) return true;
+      return fuReady && canSelectForFollowup(r);
+    },
+    [canCompleteTasks, fuReady]
   );
+  const selectedRows = useMemo(
+    () => pendingAll.filter((r) => selected.has(r._key) && canSelectRow(r)),
+    [pendingAll, selected, canSelectRow]
+  );
+  const followupSelectedRows = useMemo(
+    () => selectedRows.filter(canSelectForFollowup),
+    [selectedRows]
+  );
+
+  // Selection only makes sense for the list the user is looking at: drop it whenever the
+  // view / filters change so "Complete Selected (N)" can never include rows that are hidden.
+  useEffect(() => {
+    setSelected((prev) => (prev.size ? new Set() : prev));
+  }, [view, listMode, sourceFilter, fuFilter, search, rangeKey]);
+
+  useEffect(() => {
+    if (selectedRows.length === 0) setConfirmBulkComplete(false);
+  }, [selectedRows.length]);
+
+  const onCompleteTask = useCallback(
+    async (row) => {
+      if (!canCompleteTasks || !row || row.is_done) return;
+      setCompletingKeys((prev) => new Set(prev).add(row._key));
+      setError("");
+      try {
+        await completePcTask(row, currentUserId, currentName);
+        setSelected((prev) => {
+          if (!prev.has(row._key)) return prev;
+          const next = new Set(prev);
+          next.delete(row._key);
+          return next;
+        });
+        await load();
+      } catch (e) {
+        console.error("complete task:", e);
+        setError(friendlyError(e, "Could not mark task as completed. Please try again."));
+      } finally {
+        setCompletingKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(row._key);
+          return next;
+        });
+      }
+    },
+    [canCompleteTasks, currentUserId, currentName, load]
+  );
+
+  const onBulkComplete = useCallback(async () => {
+    if (!canCompleteTasks || selectedRows.length === 0 || bulkCompleting) return;
+    setBulkCompleting(true);
+    setError("");
+    try {
+      const { succeeded, failed } = await completePcTasksBulk(selectedRows, currentUserId, currentName);
+      setSelected((prev) => {
+        const next = new Set(prev);
+        succeeded.forEach((r) => next.delete(r._key));
+        return next;
+      });
+      setConfirmBulkComplete(false);
+      await load();
+      if (failed.length > 0) {
+        setError(`Completed ${succeeded.length} task(s), but ${failed.length} failed. Please retry.`);
+      }
+    } catch (e) {
+      console.error("bulk complete:", e);
+      setError(friendlyError(e, "Could not complete selected tasks. Please try again."));
+    } finally {
+      setBulkCompleting(false);
+    }
+  }, [canCompleteTasks, selectedRows, bulkCompleting, currentUserId, currentName, load]);
 
   const today = todayStr();
   const isFuDue = useCallback(
@@ -454,10 +535,36 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
                 {f.label}
               </button>
             ))}
+            {canCompleteTasks && (isDelView || view === "tasks") && listMode !== "completed" && (() => {
+              const activeRows = (isDelView ? delPending : pending).filter(canAdminComplete);
+              if (activeRows.length === 0) return null;
+              const allSelected = activeRows.every((r) => selected.has(r._key));
+              const toggleSelectAll = () => {
+                setSelected((prev) => {
+                  const next = new Set(prev);
+                  activeRows.forEach((r) => (allSelected ? next.delete(r._key) : next.add(r._key)));
+                  return next;
+                });
+              };
+              return (
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  className={`ml-auto inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                    allSelected
+                      ? "bg-emerald-600 text-white shadow-sm hover:bg-emerald-700"
+                      : "bg-white text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50"
+                  }`}
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  {allSelected ? `Deselect All (${activeRows.length})` : `Select All (${activeRows.length})`}
+                </button>
+              );
+            })()}
           </div>
         )}
 
-        {fuReady && selectedRows.length > 0 && (
+        {(canCompleteTasks || fuReady) && selectedRows.length > 0 && listMode !== "completed" && (
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2">
             <p className="text-sm font-medium text-sky-800">
               {selectedRows.length} task{selectedRows.length === 1 ? "" : "s"} selected
@@ -465,21 +572,63 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
                 · {new Set(selectedRows.map((r) => r.person_name)).size} people
               </span>
             </p>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSelected(new Set())}
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white"
+                onClick={() => {
+                  setSelected(new Set());
+                  setConfirmBulkComplete(false);
+                }}
+                disabled={bulkCompleting}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white disabled:opacity-50"
               >
                 <X className="h-3.5 w-3.5" /> Clear
               </button>
-              <button
-                type="button"
-                onClick={() => setBulkRows(selectedRows)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-700"
-              >
-                <MessageSquarePlus className="h-4 w-4" /> Follow-up on selected
-              </button>
+              {canCompleteTasks && (
+                confirmBulkComplete ? (
+                  <div className="flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 ring-1 ring-emerald-200">
+                    <span className="text-xs font-semibold text-emerald-800">
+                      Mark {selectedRows.length} done?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onBulkComplete}
+                      disabled={bulkCompleting}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {bulkCompleting ? "Completing…" : "Yes, Complete"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBulkComplete(false)}
+                      disabled={bulkCompleting}
+                      className="rounded-md px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkComplete(true)}
+                    disabled={bulkCompleting}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" /> Complete Selected ({selectedRows.length})
+                  </button>
+                )
+              )}
+              {fuReady && followupSelectedRows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setBulkRows(followupSelectedRows)}
+                  disabled={bulkCompleting}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-700 disabled:opacity-50"
+                >
+                  <MessageSquarePlus className="h-4 w-4" /> Follow-up on selected
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -496,19 +645,45 @@ export default function PCPage({ userRole = "admin", user, userFilterData }) {
               rows={listMode === "completed" ? delCompleted : delPending}
               onSaveRemark={onSaveRemark}
               onOpenFollowup={fuReady ? setPanelRow : undefined}
-              selectedKeys={fuReady ? selected : undefined} onSelectionChange={fuReady ? setSelected : undefined}
+              onCompleteTask={canCompleteTasks && listMode !== "completed" ? onCompleteTask : undefined}
+              completingKeys={completingKeys}
+              canSelectRow={canSelectRow}
+              selectedKeys={(canCompleteTasks || fuReady) && listMode !== "completed" ? selected : undefined}
+              onSelectionChange={(canCompleteTasks || fuReady) && listMode !== "completed" ? setSelected : undefined}
               variant="delegation"
             />
           ) : view === "users" ? (
-            <GroupView kind="user" buckets={users} reportBuckets={reportUsers} from={completedFrom} onSaveRemark={onSaveRemark} onOpenFollowup={fuReady ? setPanelRow : undefined} />
+            <GroupView
+              kind="user"
+              buckets={users}
+              reportBuckets={reportUsers}
+              from={completedFrom}
+              onSaveRemark={onSaveRemark}
+              onOpenFollowup={fuReady ? setPanelRow : undefined}
+              onCompleteTask={canCompleteTasks ? onCompleteTask : undefined}
+              completingKeys={completingKeys}
+            />
           ) : view === "systems" ? (
-            <GroupView kind="system" buckets={systems} reportBuckets={reportSystems} from={completedFrom} onSaveRemark={onSaveRemark} onOpenFollowup={fuReady ? setPanelRow : undefined} />
+            <GroupView
+              kind="system"
+              buckets={systems}
+              reportBuckets={reportSystems}
+              from={completedFrom}
+              onSaveRemark={onSaveRemark}
+              onOpenFollowup={fuReady ? setPanelRow : undefined}
+              onCompleteTask={canCompleteTasks ? onCompleteTask : undefined}
+              completingKeys={completingKeys}
+            />
           ) : (
             <TaskTable
               rows={listMode === "completed" ? completed : pending}
               onSaveRemark={onSaveRemark}
               onOpenFollowup={fuReady ? setPanelRow : undefined}
-              selectedKeys={fuReady ? selected : undefined} onSelectionChange={fuReady ? setSelected : undefined}
+              onCompleteTask={canCompleteTasks && listMode !== "completed" ? onCompleteTask : undefined}
+              completingKeys={completingKeys}
+              canSelectRow={canSelectRow}
+              selectedKeys={(canCompleteTasks || fuReady) && listMode !== "completed" ? selected : undefined}
+              onSelectionChange={(canCompleteTasks || fuReady) && listMode !== "completed" ? setSelected : undefined}
             />
           )}
         </div>

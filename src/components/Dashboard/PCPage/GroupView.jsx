@@ -10,7 +10,7 @@ import { NO_SYSTEM_KEY } from "./pcData";
  * User-wise or System-wise summary with drill-down.
  * kind: "user" | "system"
  */
-export default function GroupView({ kind, buckets, reportBuckets, from, onSaveRemark, onOpenFollowup }) {
+export default function GroupView({ kind, buckets, reportBuckets, from, onSaveRemark, onOpenFollowup, onCompleteTask, completingKeys }) {
   const [openKey, setOpenKey] = useState(null);
   const isUser = kind === "user";
 
@@ -146,6 +146,8 @@ export default function GroupView({ kind, buckets, reportBuckets, from, onSaveRe
           onDownload={() => downloadDetail(popupBucket, kind)}
           onSaveRemark={onSaveRemark}
           onOpenFollowup={onOpenFollowup}
+          onCompleteTask={onCompleteTask}
+          completingKeys={completingKeys}
           onClose={() => setOpenKey(null)}
         />
       )}
@@ -153,7 +155,7 @@ export default function GroupView({ kind, buckets, reportBuckets, from, onSaveRe
   );
 }
 
-function UserTasksModal({ bucket: b, kind, onDownload, onSaveRemark, onOpenFollowup, onClose }) {
+function UserTasksModal({ bucket: b, kind, onDownload, onSaveRemark, onOpenFollowup, onCompleteTask, completingKeys, onClose }) {
   // Esc is handled app-wide by utils/keyboardManager (it presses the data-modal-close button).
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -225,7 +227,14 @@ function UserTasksModal({ bucket: b, kind, onDownload, onSaveRemark, onOpenFollo
         </div>
         <div className="flex min-h-0 flex-1 flex-col">
           {b.pendingRows.length ? (
-            <TaskTable rows={b.pendingRows} onSaveRemark={onSaveRemark} onOpenFollowup={onOpenFollowup} hidePerson={isUser} />
+            <TaskTable
+              rows={b.pendingRows}
+              onSaveRemark={onSaveRemark}
+              onOpenFollowup={onOpenFollowup}
+              onCompleteTask={onCompleteTask}
+              completingKeys={completingKeys}
+              hidePerson={isUser}
+            />
           ) : (
             <p className="px-4 py-10 text-center text-sm text-slate-400">No pending tasks</p>
           )}

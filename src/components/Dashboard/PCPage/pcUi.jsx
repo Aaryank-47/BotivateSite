@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Building2, ClipboardList, BellRing, MessageSquarePlus } from "lucide-react";
+import { AlertTriangle, Building2, ClipboardList, BellRing, MessageSquarePlus, CheckCircle2 } from "lucide-react";
 import DataTable from "../shared/DataTable";
-import { SOURCE_LABEL, formatDate, formatDateTime, todayStr } from "./pcData";
+import { SOURCE_LABEL, formatDate, formatDateTime, todayStr, canAdminComplete } from "./pcData";
 import { supportsFollowups } from "./followupsApi";
 
 export const SOURCE_STYLE = {
@@ -128,8 +128,24 @@ export function RemarksCell({ row, onSave }) {
   );
 }
 
+export function CompleteButton({ row, onComplete, completing = false }) {
+  if (!onComplete || !canAdminComplete(row)) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onComplete(row)}
+      disabled={completing}
+      title="Mark task as completed"
+      className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200 transition hover:bg-emerald-100 disabled:opacity-50"
+    >
+      <CheckCircle2 className="h-3.5 w-3.5" />
+      {completing ? "Completing…" : "Done"}
+    </button>
+  );
+}
+
 /** Latest follow-up of a row (row.fu = summary from task_followup_summary) + button to open the panel. */
-export function FollowupCell({ row, onOpen }) {
+export function FollowupCell({ row, onOpen, onComplete, completing = false }) {
   const fu = row.fu;
   const due = !!fu?.next_followup_date && !row.is_done && fu.next_followup_date <= todayStr();
   return (
@@ -165,6 +181,7 @@ export function FollowupCell({ row, onOpen }) {
           <MessageSquarePlus className="h-3.5 w-3.5" />
           Follow-up
         </button>
+        <CompleteButton row={row} onComplete={onComplete} completing={completing} />
       </div>
     </div>
   );
@@ -187,6 +204,9 @@ function DoneBadge({ row }) {
         <span className="font-medium text-red-600">Late</span>
       )}
       {row.done_date && <span className="text-xs text-slate-400">{formatDate(row.done_date)}</span>}
+      {row.completed_by_name && (
+        <span className="text-[11px] font-medium text-slate-500">By {row.completed_by_name}</span>
+      )}
     </div>
   );
 }
@@ -203,8 +223,11 @@ export function TaskTable({
   rows,
   onSaveRemark,
   onOpenFollowup,
+  onCompleteTask,
+  completingKeys,
   selectedKeys,
   onSelectionChange,
+  canSelectRow = canSelectForFollowup,
   hidePerson = false,
   compact = false,
   variant = "all",
@@ -218,7 +241,7 @@ export function TaskTable({
   const base0 = isDel ? DELEGATION_HEADERS : TASK_HEADERS;
   const base1 = onOpenFollowup ? [...base0.slice(0, -1), isDel ? "Follow-ups" : "Follow-ups / remarks"] : base0;
   const selectable = !!(selectedKeys && onSelectionChange);
-  const pageSelectable = selectable ? slice.filter(canSelectForFollowup) : [];
+  const pageSelectable = selectable ? slice.filter(canSelectRow) : [];
   const pageAllChecked = pageSelectable.length > 0 && pageSelectable.every((r) => selectedKeys.has(r._key));
   const toggleRow = (row) => {
     const next = new Set(selectedKeys);
@@ -232,13 +255,13 @@ export function TaskTable({
     onSelectionChange(next);
   };
   const checkbox = (row) =>
-    canSelectForFollowup(row) ? (
+    canSelectRow(row) ? (
       <input
         type="checkbox"
         checked={selectedKeys.has(row._key)}
         onChange={() => toggleRow(row)}
         className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-sky-600"
-        aria-label="Select for follow-up"
+        aria-label="Select task"
       />
     ) : null;
   const headers = selectable
@@ -260,12 +283,22 @@ export function TaskTable({
     : hidePerson
       ? base1.slice(1)
       : base1;
-  const remarkOrFollowup = (row) =>
-    onOpenFollowup && supportsFollowups(row) ? (
-      <FollowupCell row={row} onOpen={onOpenFollowup} />
-    ) : (
-      <RemarksCell row={row} onSave={onSaveRemark} />
+  const remarkOrFollowup = (row) => {
+    const completing = !!completingKeys?.has(row._key);
+    if (onOpenFollowup && supportsFollowups(row)) {
+      return <FollowupCell row={row} onOpen={onOpenFollowup} onComplete={onCompleteTask} completing={completing} />;
+    }
+    return (
+      <div className="flex flex-col gap-1.5">
+        <RemarksCell row={row} onSave={onSaveRemark} />
+        {onCompleteTask && canAdminComplete(row) && (
+          <div>
+            <CompleteButton row={row} onComplete={onCompleteTask} completing={completing} />
+          </div>
+        )}
+      </div>
     );
+  };
 
   const renderRow = (row) => (
     <tr key={row._key} className={`transition ${selectable && selectedKeys.has(row._key) ? "bg-sky-50/70" : "hover:bg-slate-50/60"}`}>

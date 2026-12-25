@@ -8,6 +8,12 @@ import {
   fetchChecklistTasks,
   fetchWeeklyCalls,
   fetchMISOccurrences,
+  completeDelegatedTask,
+  updateChecklistTask,
+  updateWeeklyCall,
+  updateMISTaskStatus,
+  completeTaskSimple,
+  isSystemWorkType,
 } from "../../../services/schemaApi";
 import { getMisTaskCycleInfo } from "../../../utils/misTaskSchedule";
 
@@ -210,8 +216,7 @@ export async function loadPcData({ isRestricted, currentUserId, currentUsername,
 
   // ---- Party (user_tasks): pending + completed in range ----
   const partySelect = `
-    id, task_no, description_of_work, expected_date_to_close, remarks, status,
-    created_at, completed_at, assigned_member_1, system_id,
+    *,
     company:users!user_tasks_company_id_fkey ( id, name, company_name ),
     systems ( id, name ),
     assigned_member:users!user_tasks_assigned_member_1_fkey ( id, name, username )
@@ -273,8 +278,11 @@ export async function loadPcData({ isRestricted, currentUserId, currentUsername,
       _time_save_date: planned,
       remarks: t.remarks || "",
       status: t.status,
+      type_of_work: t.type_of_work || null,
       is_done: done,
       done_date: t.completed_at,
+      completed_by: t.completed_by ?? null,
+      completed_by_name: t.completed_by_name || null,
     });
   };
 
@@ -313,6 +321,8 @@ export async function loadPcData({ isRestricted, currentUserId, currentUsername,
           category: t.category || null,
           serial_number: t.serial_number,
           assigned_by_name: t.assigner?.name || t.assigner?.username || null,
+          completed_by: t.completed_by ?? null,
+          completed_by_name: t.completed_by_name || null,
         })
       );
     });
@@ -345,6 +355,8 @@ export async function loadPcData({ isRestricted, currentUserId, currentUsername,
           done_date: t.completed_at || (done ? t.updated_at : null),
           is_occurrence: !!t.is_occurrence,
           category: t.task_type || null,
+          completed_by: t.completed_by ?? null,
+          completed_by_name: t.completed_by_name || null,
         })
       );
     });
@@ -376,6 +388,8 @@ export async function loadPcData({ isRestricted, currentUserId, currentUsername,
           is_done: done,
           done_date: t.completed_at || null,
           is_occurrence: !!t.is_occurrence,
+          completed_by: t.completed_by ?? null,
+          completed_by_name: t.completed_by_name || null,
         })
       );
     });
@@ -418,6 +432,8 @@ export async function loadPcData({ isRestricted, currentUserId, currentUsername,
         is_done: done,
         done_date: t.completed_at || t.last_completed_at || null,
         is_occurrence: !!t.is_occurrence,
+        completed_by: t.completed_by ?? null,
+        completed_by_name: t.completed_by_name || null,
       })
     );
   });
@@ -556,4 +572,93 @@ export function groupBySystem(pending, completed) {
       if (b.key === NO_SYSTEM_KEY) return -1;
       return b.overdue - a.overdue || b.pending - a.pending;
     });
+}
+
+// ---------------------------------------------------------------------------
+// Task completion (Admin only)
+// ---------------------------------------------------------------------------
+/**
+ * Whether an Admin may complete this row straight from the PC Page.
+ * System Actual / System Dummy / New System party tasks must go through the delivery
+ * form + testing pipeline (Task Update), so they are never completable here.
+ */
+export function canAdminComplete(row) {
+  if (!row || row.is_done) return false;
+  if (row.source === "party" && row.type_of_work && isSystemWorkType(row.type_of_work)) return false;
+  return true;
+}
+
+/** Mark a single PC row as Completed in its underlying table. */
+export async function completePcTask(row, currentUserId = null, currentUserName = null) {
+  if (!row || row.is_done) return;
+  if (!canAdminComplete(row)) {
+    throw new Error(`"${row.type_of_work}" tasks need the delivery form and cannot be completed here.`);
+  }
+  const remarks = row.remarks || "";
+  switch (row.source) {
+    case "delegation":
+      return completeDelegatedTask(
+        row.id,
+        remarks,
+        row.planned_date || null,
+        currentUserId,
+        currentUserName
+      );
+    case "checklist":
+      return updateChecklistTask(row.id, {
+        status: "Completed",
+        remarks,
+        completed_by: currentUserId,
+        completed_by_name: currentUserName,
+      });
+    case "weekly":
+      return updateWeeklyCall(row.id, {
+        status: "Completed",
+        remarks,
+        completed_by: currentUserId,
+        completed_by_name: currentUserName,
+      });
+    case "party":
+      return completeTaskSimple({
+        taskId: row.id,
+        remarks,
+        madeByUserId: currentUserId,
+        madeByName: currentUserName,
+      });
+    case "mis":
+      return updateMISTaskStatus(
+        row.id,
+        "Completed",
+        remarks || null,
+        row.planned_date || null,
+        currentUserId,
+        currentUserName
+      );
+    default:
+      throw new Error(`Unsupported task source: ${row.source}`);
+  }
+}
+
+/** Complete multiple PC rows in small batches; returns { succeeded, failed }. */
+export async function completePcTasksBulk(
+  rows,
+  currentUserId = null,
+  currentUserName = null,
+  chunkSize = 5
+) {
+  const pending = (rows || []).filter(canAdminComplete);
+  const succeeded = [];
+  const failed = [];
+  for (let i = 0; i < pending.length; i += chunkSize) {
+    const batch = pending.slice(i, i + chunkSize);
+    const results = await Promise.allSettled(
+      batch.map((r) => completePcTask(r, currentUserId, currentUserName))
+    );
+    results.forEach((res, idx) => {
+      const row = batch[idx];
+      if (res.status === "fulfilled") succeeded.push(row);
+      else failed.push({ row, error: res.reason });
+    });
+  }
+  return { succeeded, failed };
 }

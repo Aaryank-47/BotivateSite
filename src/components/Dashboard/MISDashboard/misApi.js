@@ -6,6 +6,7 @@
 import supabase from "../../../supabaseClient";
 import { syncTaskOccurrences, fetchStageRows } from "../../../services/schemaApi";
 import { pageAllOrThrow } from "../../../utils/pageAll";
+import { ASSIGN_CATEGORIES, CHETAN_ROWS, pagesOf, toDate } from "./misCalc";
 
 // PostgREST caps one response at 1000 rows; pages are fetched in parallel
 const pageAll = (build) => pageAllOrThrow(build);
@@ -17,11 +18,14 @@ export const isMissingTable = (err) =>
 // must be values of user_role_enum ("user" exists only in the frontend session, not in the DB)
 export const MIS_ROLES = ["employee", "admin", "hod"];
 
+/** Chetan and admin-role users get no "Assign …" rows. */
+const hidesAssignRows = (user, chetanId) => Number(user.id) === chetanId || String(user.role || "").trim().toLowerCase() === "admin";
+
 /** People the MIS tracks (active employees / admins / HODs) with their department. */
 export const fetchMisPeople = async () => {
   let res = await supabase
     .from("users")
-    .select("id, name, username, role, department, is_active, dept:departments!department_id(id, name)")
+    .select("id, name, username, role, permission, department, is_active, dept:departments!department_id(id, name)")
     .in("role", MIS_ROLES)
     .eq("is_active", true)
     .order("name", { ascending: true });
@@ -34,13 +38,28 @@ export const fetchMisPeople = async () => {
       .order("name", { ascending: true });
   }
   if (res.error) throw res.error;
-  return (res.data || []).map((u) => ({
-    id: Number(u.id),
-    name: u.name || u.username || `User ${u.id}`,
-    username: u.username || "",
-    role: u.role,
-    department: u.dept?.name || u.department || "General",
-  }));
+  const users = res.data || [];
+  // the stage owners always see the rows of their stages and assign pages, whatever their permissions
+  const chetanId = findUserId(users, STAGE_OWNER_NAMES.chetan);
+  const khushiId = findUserId(users, STAGE_OWNER_NAMES.khushi);
+  return users.map((u) => {
+    const pages = new Set(Number(u.id) === chetanId ? CHETAN_ROWS : pagesOf(u.role, u.permission));
+    if (Number(u.id) === khushiId) {
+      pages.add("Inform To Customer");
+    }
+    // Khushi never assigns work, so no "Assign …" rows for them either
+    if (Number(u.id) === khushiId || hidesAssignRows(u, chetanId)) {
+      for (const c of ASSIGN_CATEGORIES) pages.delete(c);
+    }
+    return {
+      id: Number(u.id),
+      name: u.name || u.username || `User ${u.id}`,
+      username: u.username || "",
+      role: u.role,
+      department: u.dept?.name || u.department || "General",
+      pages: [...pages],
+    };
+  });
 };
 
 // Embedding company / system joins made PostgREST build very large JSON; plain rows plus
@@ -85,7 +104,7 @@ export const fetchMisSources = async ({ onlyUserId = null } = {}) => {
 
   // one shared read of users (company names for tasks + caller names for weekly calls) and systems
   const lookupsP = Promise.all([
-    pageAll(() => supabase.from("users").select("id, name, username, company_name").order("id", { ascending: true })).catch(() => []),
+    pageAll(() => supabase.from("users").select("id, name, username, company_name, role").order("id", { ascending: true })).catch(() => []),
     pageAll(() => supabase.from("systems").select("id, name").order("id", { ascending: true })).catch(() => []),
   ]);
   const withLookups = async (rows) => {
@@ -204,8 +223,13 @@ export const fetchMisSources = async ({ onlyUserId = null } = {}) => {
         pageAll(() =>
           own(supabase.from("mis_task_occurrences").select(select), "assigned_user_id").order("id", { ascending: true })
         );
-      // order_id / its FK is missing on older schemas: fall back to the rows without the order
-      const rows = await load(`${base}, order:orders!order_id ( serial_number, party_name )`).catch(() => load(base));
+      // order_id / company_id are missing on older schemas: fall back to the rows without them
+      const withOrder = `${base}, order:orders!order_id ( serial_number, party_name )`;
+      const rows = await load(`${withOrder}, company_id`)
+        .catch(() => load(withOrder))
+        .catch(() => load(base));
+      const [users] = await lookupsP;
+      const userBy = new Map(users.map((u) => [String(u.id), u]));
       return rows
         .filter((o) => o.mis_task?.is_active !== false || String(o.status || "").toLowerCase() === "completed")
         .map((o) => ({
@@ -219,7 +243,11 @@ export const fetchMisSources = async ({ onlyUserId = null } = {}) => {
           updated_at: o.updated_at,
           task_name: o.mis_task?.task_name || o.mis_task?.description || "MIS task",
           order_ref: o.order?.serial_number || "",
-          party: o.order?.party_name || "",
+          party:
+            o.order?.party_name ||
+            userBy.get(String(o.company_id))?.company_name ||
+            userBy.get(String(o.company_id))?.name ||
+            "",
         }));
     }),
   ]);
@@ -253,7 +281,59 @@ export const fetchMisSources = async ({ onlyUserId = null } = {}) => {
     return out;
   });
 
-  return { mainTasks, issueTasks, testing, delegations, checklist, weeklyCalls, misTasks, stages, warnings };
+  // who assigned what (the "Assign …" pages)
+  const assignedRows = (label, table, byCol, toRecord) =>
+    safe(label, async () => {
+      const [rows, [users]] = await Promise.all([
+        pageAll(() => own(supabase.from(table).select("*").not(byCol, "is", null), byCol).order("id", { ascending: true })),
+        lookupsP,
+      ]);
+      const names = new Map(users.map((u) => [String(u.id), u.name || u.username]));
+      const nameOf = (id) => (id == null ? "" : names.get(String(id)) || "");
+      return rows.map((r) => ({ key: `${table}:${r.id}`, ownerId: Number(r[byCol]), at: toDate(r.created_at), ...toRecord(r, nameOf) }));
+    });
+  const [dlg, chk, calls, mis] = await Promise.all([
+    assignedRows("Assigned delegations", "delegated_tasks", "assigned_by", (r, nameOf) => ({
+      category: "Assign Delegation",
+      ref: r.serial_number || `DLG-${r.id}`,
+      label: String(r.task_details || "").replace(/\[(Target Time|Category):[^\]]*\]/gi, "").trim(),
+      to: nameOf(r.assigned_to),
+    })),
+    assignedRows("Assigned checklists", "checklist_tasks", "assigned_by", (r, nameOf) => ({
+      category: "Assign Checklist",
+      ref: `CHK-${r.id}`,
+      label: r.task_name || r.name || "",
+      to: nameOf(r.assigned_to),
+    })),
+    assignedRows("Assigned weekly calls", "weekly_calls", "assigned_by", (r, nameOf) => ({
+      category: "Assign Weekly Calls",
+      ref: `WC-${r.id}`,
+      label: [r.party_name, r.task_description || r.responsible_person].filter(Boolean).join(" · "),
+      to: nameOf(r.calling_person_id) || r.calling_person_name || "",
+    })),
+    assignedRows("Assigned MIS tasks", "mis_tasks", "created_by", (r, nameOf) => ({
+      category: "Assign MIS Task",
+      ref: `MIS-${r.id}`,
+      label: [r.task_name, r.day_name].filter(Boolean).join(" · "),
+      to: nameOf(r.assigned_user_id),
+    })),
+  ]);
+  // one MIS task is copied to every order (also to later ones): list each definition once, when
+  // first added, with everyone who got a copy
+  const firstMis = new Map();
+  for (const r of mis) {
+    const first = firstMis.get(r.label) || { ...r, people: new Set() };
+    if (r.to) first.people.add(r.to);
+    firstMis.set(r.label, first);
+  }
+  const misOnce = [...firstMis.values()].map(({ people, ...r }) => ({ ...r, to: [...people].join(", ") }));
+  // drop their records too, or a row with numbers would still show up
+  const [allUsers] = await lookupsP;
+  const chetanId = findUserId(allUsers, STAGE_OWNER_NAMES.chetan);
+  const hidden = new Set(allUsers.filter((u) => hidesAssignRows(u, chetanId)).map((u) => Number(u.id)));
+  const assignments = [...dlg, ...chk, ...calls, ...misOnce].filter((a) => !hidden.has(a.ownerId));
+
+  return { mainTasks, issueTasks, testing, delegations, checklist, weeklyCalls, misTasks, stages, assignments, warnings };
 };
 
 // ─── Commitments ────────────────────────────────────────────────────────────
@@ -349,56 +429,16 @@ export const deleteCommitment = async (id) => {
   if (error) throw error;
 };
 
-/** Auto text for an AUTO commitment, based on the closed period. */
-const autoCommitmentText = (r) => {
-  if (r.allPending > 0) return `Resolve ${r.allPending} pending item${r.allPending > 1 ? "s" : ""} and finish new work on the planned date`;
-  if (r.issuesRaised > 0) return `Cut rework: ${r.issuesRaised} issue${r.issuesRaised > 1 ? "s" : ""} raised — test before delivery`;
-  if ((r.pctLate ?? 0) > 0) return `Finish 100% of ${r.target} tasks on the planned date (was ${r.pctLate}% late)`;
-  return `Maintain 100% on-time delivery across ${r.target} scheduled tasks`;
-};
-
-/**
- * Auto-submit for a closed period: one AUTO row per person with work (target > 0) and no MANUAL
- * row for that period. Re-running updates the AUTO rows instead of adding new ones.
- */
-export const autoSubmitCommitments = async (rows, period) => {
-  const withWork = rows.filter((r) => r.target > 0);
-  if (!withWork.length) return 0;
-  const { data: existing, error } = await supabase
-    .from("mis_commitments")
-    .select("id, employee_id, source")
-    .eq("period_type", period.type)
-    .eq("date_start", period.from);
-  if (error) throw error;
-  const manual = new Set((existing || []).filter((e) => e.source === "MANUAL").map((e) => Number(e.employee_id)));
-  const autoIds = new Map((existing || []).filter((e) => e.source === "AUTO").map((e) => [Number(e.employee_id), e.id]));
-  let n = 0;
-  for (const r of withWork) {
-    if (manual.has(r.id)) continue;
-    const row = commitmentRow(r, period, {
-      source: "AUTO",
-      planned_not_done: r.pctNotDone ?? 0,
-      planned_late: r.pctLate ?? 0,
-      commitment: autoCommitmentText(r),
-      updated_at: new Date().toISOString(),
-    });
-    const res = autoIds.has(r.id)
-      ? await supabase.from("mis_commitments").update(row).eq("id", autoIds.get(r.id))
-      : await supabase.from("mis_commitments").insert(row);
-    if (res.error) throw res.error;
-    n += 1;
-  }
-  return n;
-};
-
 // ─── Snapshots ──────────────────────────────────────────────────────────────
 
-export const snapshotExists = async (periodType, dateStart) => {
+/** Was the period saved after it ended? null when the history table is missing. */
+export const hasFinalSnapshot = async (periodType, { from, to }) => {
   const { count, error } = await supabase
     .from("mis_period_snapshots")
     .select("id", { count: "exact", head: true })
     .eq("period_type", periodType)
-    .eq("date_start", dateStart);
+    .eq("date_start", from)
+    .gt("captured_at", toDate(to, { endOfDay: true }).toISOString());
   if (error) {
     if (isMissingTable(error)) return null;
     throw error;
@@ -406,7 +446,7 @@ export const snapshotExists = async (periodType, dateStart) => {
   return (count || 0) > 0;
 };
 
-/** Freezes rows for a period (re-capturing the same period overwrites it). */
+/** Saves rows for a period (saving the same period again overwrites it). */
 export const captureSnapshot = async (rows, period, capturedBy) => {
   const payload = rows.map((r) => ({
     employee_id: r.id,

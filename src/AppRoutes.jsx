@@ -159,7 +159,8 @@ export default function AppRoutes() {
           .eq("id", uid)
           .maybeSingle()
         if (stopped || error) return
-        if (data && data.is_active !== true) {
+        // No row means the account was deleted, which also ends the session.
+        if (data?.is_active !== true) {
           stopped = true
           handleLogout()
           alert("Your account has been deactivated by an administrator. You have been logged out.")

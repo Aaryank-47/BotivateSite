@@ -12,6 +12,7 @@ import {
   Building2, Lock, User, Rocket, CalendarOff, ArrowRightLeft, Gauge,
 } from "lucide-react";
 import TaskHandoverModal from "../shared/TaskHandoverModal";
+import { fetchLinkedUserIds, deleteUnlinkedUser } from "../../../services/userDeleteApi";
 import {
   fetchAccounts,
   createAccount,
@@ -954,6 +955,8 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
   const [deptFilter, setDeptFilter] = useState("all");
   const [modal, setModal] = useState(null); // { mode, row }
   const [handoverUser, setHandoverUser] = useState(null);
+  const [linkedIds, setLinkedIds] = useState(null); // null = not checked, so no delete
+  const [deletingId, setDeletingId] = useState(null);
   const [departments, setDepartments] = useState([]);
   const [ordersByCompany, setOrdersByCompany] = useState(new Map());
   const [accountManagers, setAccountManagers] = useState([]);
@@ -984,6 +987,13 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
       ]);
       setRows(accountRows);
       setDepartments(deptRows);
+
+      if (!isCompany) {
+        setLinkedIds(null);
+        fetchLinkedUserIds(accountRows)
+          .then(setLinkedIds)
+          .catch((e) => console.error("linked users check", e));
+      }
 
       if (isCompany) {
         const userMap = new Map(
@@ -1103,6 +1113,29 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
       setRows((prev) => prev.map((r) => (r.id === u.id ? { ...r, is_active: !u.is_active } : r)));
     } catch (e) {
       alert(friendlyError(e, "Could not update status. Please try again."));
+    }
+  };
+
+  const currentUserId = (() => {
+    try {
+      return Number(JSON.parse(sessionStorage.getItem("userSession") || "{}").userId);
+    } catch {
+      return null;
+    }
+  })();
+
+  const removeUser = async (u) => {
+    if (!window.confirm(`Delete ${u.name || u.username}? This cannot be undone.`)) return;
+    setDeletingId(u.id);
+    try {
+      await deleteUnlinkedUser(u);
+      setRows((prev) => prev.filter((r) => r.id !== u.id));
+      setToast(`${u.name || u.username} deleted.`);
+    } catch (e) {
+      alert(friendlyError(e, "Could not delete this user. Please try again."));
+      load();
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -1510,6 +1543,17 @@ export default function AccountManager({ kind, title, subtitle, icon: Icon }) {
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-white hover:bg-indigo-50 transition border border-indigo-100 shadow-sm">
                               <Pencil className="w-3.5 h-3.5" /> Edit
                             </button>
+                            {!isCompany && linkedIds && !linkedIds.has(u.id) && Number(u.id) !== currentUserId && (
+                              <button
+                                type="button"
+                                onClick={() => removeUser(u)}
+                                disabled={deletingId === u.id}
+                                title="Delete user (no tasks linked)"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-600 bg-white hover:bg-red-50 transition border border-red-100 shadow-sm disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

@@ -457,6 +457,11 @@ export const fetchTasksForLeave = async ({ userId, userNames = [], startDate, en
             .in("id", orderIds)
         : { data: [] };
       const ordMap = new Map((ords || []).map((o) => [Number(o.id), o]));
+      const companyIds = [...new Set(occ.map((o) => o.company_id).filter(Boolean))];
+      const { data: comps } = companyIds.length
+        ? await supabase.from("users").select("id, name, company_name").in("id", companyIds)
+        : { data: [] };
+      const compMap = new Map((comps || []).map((c) => [Number(c.id), c.company_name || c.name]));
       occ.forEach((o) => {
         const tpl = tplMap.get(Number(o.mis_task_id)) || {};
         if (tpl.is_active === false) return;
@@ -470,7 +475,7 @@ export const fetchTasksForLeave = async ({ userId, userNames = [], startDate, en
           id: o.id,
           ref: order?.serial_number || `MIS #${o.mis_task_id ?? o.id}`,
           title: tpl.task_name || tpl.description || "MIS task",
-          party: order?.party_name || "—",
+          party: order?.party_name || compMap.get(Number(o.company_id)) || "—",
           system: null,
           dueDate: due,
           status: o.status || "Pending",

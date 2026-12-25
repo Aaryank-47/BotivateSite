@@ -25,11 +25,9 @@ export const downloadMisPdf = ({ rows, totals, from, to, mode }) => {
     ["Completed", totals.done],
     ["Pending (period)", totals.pending],
     ["All pending", totals.allPending],
-    ["Revised dates", totals.revised],
-    ["Issues raised", totals.issuesRaised],
     ["Completion", pct(totals.pctDone)],
   ];
-  const cw = (W - 72 - 7 * 8) / 8;
+  const cw = (W - 72 - 5 * 8) / 6;
   cards.forEach(([label, value], i) => {
     const x = 36 + i * (cw + 8);
     doc.setDrawColor(226, 232, 240);
@@ -53,13 +51,11 @@ export const downloadMisPdf = ({ rows, totals, from, to, mode }) => {
         "Target",
         "Done",
         neg ? "% Not done" : "% Done",
-        neg ? "% Late" : "% On time",
+        neg ? "% Delay" : "% On time",
         "Pending",
         "All pending",
-        "Revised",
-        "Issues",
         "Last plan % not done",
-        "Last plan % late",
+        "Last plan % delay",
         "Last commitment",
       ],
     ],
@@ -73,8 +69,6 @@ export const downloadMisPdf = ({ rows, totals, from, to, mode }) => {
       neg ? (r.pctLate == null ? "-" : `-${r.pctLate}%`) : pct(r.pctOnTime),
       r.pending,
       r.allPending,
-      r.revised,
-      r.issuesRaised,
       r.lastCommitment ? `${r.lastCommitment.planned_not_done}%` : "-",
       r.lastCommitment ? `${r.lastCommitment.planned_late}%` : "-",
       r.lastCommitment?.commitment || "-",
@@ -82,7 +76,7 @@ export const downloadMisPdf = ({ rows, totals, from, to, mode }) => {
     styles: { fontSize: 7.5, cellPadding: 4, overflow: "linebreak" },
     headStyles: { fillColor: [37, 99, 235], textColor: 255, fontSize: 7 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
-    columnStyles: { 13: { cellWidth: 150 } },
+    columnStyles: { 11: { cellWidth: 150 } },
     margin: { left: 36, right: 36 },
   });
 

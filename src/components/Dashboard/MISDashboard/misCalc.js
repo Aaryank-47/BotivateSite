@@ -167,7 +167,113 @@ export const CATEGORY_ORDER = [
   "Assign Tester",
   "Approval For Delivery",
   "Inform To Customer",
+  "Assign Delegation",
+  "Assign Checklist",
+  "Assign Weekly Calls",
+  "Assign MIS Task",
 ];
+
+// ─── Submission pages ───────────────────────────────────────────────────────
+
+/** "Assign …" rows only count what was assigned: no target / pending, so they never change the score. */
+export const ASSIGN_CATEGORIES = ["Assign Delegation", "Assign Checklist", "Assign Weekly Calls", "Assign MIS Task"];
+
+const CD_PERMS = ["checklist-pending", "checklist", "checklist-delegation"];
+const CD_ASSIGN_PERMS = ["checklist-assign", "checklist", "checklist-delegation"];
+const TASK_CATEGORIES = [...SYSTEM_TYPES, "Existing System Edit & Update", "Error Received", "Complaint Report", "Meeting", "Other Task", "Issue / Rework"];
+
+/** The Party System Tasks page holds every task type and its issues, so the pop-up shows them as one row. */
+const PARTY_ROW = "Party System Tasks";
+
+/** [category (or PARTY_ROW), sidebar permissions that open its page] */
+const PAGE_ROWS = [
+  [PARTY_ROW, ["pending-tasks", "pendingtask"]],
+  ["Testing", ["tester"]],
+  ["Delegation", ["delegation-tasks", "delegation", ...CD_PERMS]],
+  ["Checklist", CD_PERMS],
+  ["Weekly Call", CD_PERMS],
+  ["MIS Task", ["mis-tasks", ...CD_PERMS]],
+  ["Assign Tester", ["assign-tester"]],
+  ["Approval For Delivery", ["approval-delivery"]],
+  ["Inform To Customer", ["inform-customer"]],
+  ["Assign Delegation", ["delegation-form", "delegation"]],
+  ["Assign Checklist", CD_ASSIGN_PERMS],
+  ["Assign Weekly Calls", CD_ASSIGN_PERMS],
+  ["Assign MIS Task", ["mis-tasks"]],
+];
+
+// same fallbacks as the Sidebar when a user has no permission saved
+const DEFAULT_PERMS = {
+  hod: ["pending-tasks", "delegation-form", "delegation-tasks", "checklist-assign", "checklist-pending", "assign-tester", "tester", "approval-delivery"],
+  employee: ["pending-tasks", "checklist-pending", "delegation-tasks", "tester"],
+};
+
+/** Chetan's fixed rows (Inform To Customer is Khushi's, so it is not one of them). */
+export const CHETAN_ROWS = [
+  PARTY_ROW,
+  "Testing",
+  "Delegation",
+  "Checklist",
+  "Weekly Call",
+  "MIS Task",
+  "Task Assigning",
+  "Assign Tester",
+  "Approval For Delivery",
+  "Assign Delegation",
+  "Assign Checklist",
+  "Assign Weekly Calls",
+  "Assign MIS Task",
+];
+
+/** Rows that stay in a person's breakdown even at 0: one for every page they can submit from. */
+export const pagesOf = (role, permission) => {
+  let perm = permission;
+  if (typeof perm === "string") {
+    try {
+      perm = JSON.parse(perm);
+    } catch {
+      perm = null;
+    }
+  }
+  const r = norm(role);
+  const keys = Object.keys(perm || {}).filter((k) => perm[k] === true);
+  const all = r === "superadmin" || perm?.all === true || (r === "admin" && !keys.length);
+  const own = new Set(keys.length ? keys : DEFAULT_PERMS[r] || []);
+  // admins always get MIS Tasks unless it is switched off (Sidebar ADMIN_REQUIRED_PERMS)
+  if (r === "admin" && perm?.["mis-tasks"] !== false) own.add("mis-tasks");
+  return PAGE_ROWS.filter(([name, perms]) => {
+    // only admins can create MIS tasks
+    if (name === "Assign MIS Task" && r !== "admin" && r !== "superadmin") return false;
+    return all || perms.some((p) => own.has(p));
+  }).map(([name]) => name);
+};
+
+/** Row names that differ from the category: the page's own name. */
+const ROW_LABELS = { Testing: "Tester", "Task Assigning": "Party System Task Assigning" };
+
+/**
+ * Rows shown in the pop-up, [{ name, cats }]: the person's pages plus anything that has numbers.
+ * All task types and issues are merged into Party System Tasks.
+ */
+export const breakdownRows = (row) => {
+  const hasData = (c) => (row.byCategory?.[c]?.target || 0) + (row.byCategory?.[c]?.allPending || 0) + (row.assigned?.[c]?.length || 0) > 0;
+  const pages = new Set(row.pages || []);
+  const rows = CATEGORY_ORDER.filter((c) => !TASK_CATEGORIES.includes(c) && (pages.has(c) || hasData(c))).map((c) => ({
+    name: ROW_LABELS[c] || c,
+    cats: [c],
+  }));
+  if (pages.has(PARTY_ROW) || TASK_CATEGORIES.some(hasData)) rows.unshift({ name: PARTY_ROW, cats: TASK_CATEGORIES });
+  return rows;
+};
+
+/** What one person assigned from each "Assign …" page inside [from, to], newest first: { category: [record] }. */
+export const listAssigned = (list, from, to) => {
+  const start = toDate(from);
+  const end = toDate(to, { endOfDay: true });
+  const out = {};
+  for (const a of [...list].sort((x, y) => y.at - x.at)) if (a.at >= start && a.at <= end) (out[a.category] ||= []).push(a);
+  return out;
+};
 
 export const normalizeWorkType = (raw) => {
   const s = String(raw || "").trim().toLowerCase();
@@ -656,7 +762,7 @@ export const groupByOwner = (items) => {
 
 /**
  * Ranking used by Best / Worst performers and the history ranking:
- * % Done ↓, then % On time ↓, then Work done ↓, then Issues raised ↑, Pending ↑, All pending ↑.
+ * % Done ↓, then % On time ↓, then Work done ↓, then Pending ↑, All pending ↑.
  * People with no target are left out.
  */
 export const rankRows = (rows) =>
@@ -667,7 +773,6 @@ export const rankRows = (rows) =>
         (b.pctDone ?? -1) - (a.pctDone ?? -1) ||
         (b.pctOnTime ?? -1) - (a.pctOnTime ?? -1) ||
         b.done - a.done ||
-        a.issuesRaised - b.issuesRaised ||
         a.pending - b.pending ||
         a.allPending - b.allPending
     );

@@ -184,6 +184,7 @@ export const transformSupabaseData = (rawData) => {
                 systemId: row.system_id || null,
                 assignedMemberId: row.assigned_member_1 || null,
                 expectedDateRaw: row.expected_date_to_close || "",
+                completedAtRaw: row.completed_at || null,
             };
 
             if (task.assignedMember1) membersX.add(task.assignedMember1);
